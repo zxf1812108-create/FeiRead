@@ -1,0 +1,222 @@
+@import "tailwindcss";
+@custom-variant dark (.dark &);
+@custom-variant eink (.eink &);
+
+@font-face {
+  font-family: "FeiLatinPunct";
+  src:
+    local("Roboto"),
+    local("SF Pro Text"),
+    local("SF Pro"),
+    local("Helvetica Neue"),
+    local("Segoe UI"),
+    local("Arial"),
+    local("Liberation Sans"),
+    local("DejaVu Sans");
+  font-weight: 100 900;
+  unicode-range: U+2018-2019, U+201C-201D;
+  font-display: swap;
+}
+
+@layer base {
+  :root {
+    --font-sans: "Noto Sans SC", "Source Han Sans SC", "Source Han Sans CN", sans-serif;
+    --font-serif: var(--font-sans);
+    --font-doc-body: var(--font-sans);
+    --font-mono: var(--font-sans);
+
+    /* FeiRead LCD Eye-Comfort Minimalist Light Palette (Matte Paper & Soft Charcoal, ~11:1 contrast mirroring Dark Mode) */
+    color-scheme: light;
+    --fei-text-primary: #333330;
+    --fei-text-muted: #767570;
+    --fei-bg: #F3F2EE;
+    --fei-bg-bar: #ECEBE6;
+    --fei-bg-surface: #F7F6F2;
+    --fei-bg-subtle: #EAE9E3;
+    --fei-bg-hover: #E6E5DF;
+    --fei-bg-selected: #E2E0D9;
+    --fei-border: #DDDCD5;
+    --fei-border-strong: #B5B3AA;
+    --fei-modal-border: #CCCAC2;
+    --fei-btn-primary-bg: #333330;
+    --fei-btn-primary-text: #F7F6F2;
+    --fei-popup-bg: #F7F6F2;
+    --fei-popup-header-bg: #EFEEE9;
+    --fei-popup-border: #C8C6BE;
+    --fei-popup-divider: #DDDCD5;
+    --fei-popup-handle: #C2C0B8;
+    --fei-switch-track-off: #E2E0D9;
+    --fei-switch-thumb-off: #8D8B84;
+    --fei-switch-track-on: #6B6A64;
+    --fei-switch-thumb-on: #F7F6F2;
+  }
+
+  html.dark {
+    /* FeiRead Unified Monochrome Ink & Surface Tokens (Dark) */
+    color-scheme: dark;
+    --fei-text-primary: #C8C8C8;
+    --fei-text-muted: #787878;
+    --fei-bg: #1A1A1A;
+    --fei-bg-bar: #1F1F1F;
+    --fei-bg-surface: #1E1E1E;
+    --fei-bg-subtle: #232323;
+    --fei-bg-hover: #222222;
+    --fei-bg-selected: #262626;
+    --fei-border: #2A2A2A;
+    --fei-border-strong: #4A4A4A;
+    --fei-modal-border: #666666;
+    --fei-btn-primary-bg: #C8C8C8;
+    --fei-btn-primary-text: #1A1A1A;
+    --fei-popup-bg: #242424;
+    --fei-popup-header-bg: #2A2A2A;
+    --fei-popup-border: #787878;
+    --fei-popup-divider: #4A4A4A;
+    --fei-popup-handle: #5E5E5E;
+    --fei-switch-track-off: #2A2A2A;
+    --fei-switch-thumb-off: #787878;
+    --fei-switch-track-on: #5C5C5C;
+    --fei-switch-thumb-on: #E0E0E0;
+  }
+
+  html.eink {
+    /* E-Ink Pure White & Pure Black Palette (Zero Background Dithering, identical to legacy light mode) */
+    color-scheme: light;
+    --fei-text-primary: #000000;
+    --fei-text-muted: #595959;
+    --fei-bg: #FFFFFF;
+    --fei-bg-bar: #FFFFFF;
+    --fei-bg-surface: #FFFFFF;
+    --fei-bg-subtle: #FFFFFF;
+    --fei-bg-hover: #FFFFFF;
+    --fei-bg-selected: #FFFFFF;
+    --fei-border: #C4C4C4;
+    --fei-border-strong: #4A4A4A;
+    --fei-modal-border: #262626;
+    --fei-btn-primary-bg: #000000;
+    --fei-btn-primary-text: #FFFFFF;
+    --fei-popup-bg: #FFFFFF;
+    --fei-popup-header-bg: #FFFFFF;
+    --fei-popup-border: #262626;
+    --fei-popup-divider: #BDBDBD;
+    --fei-popup-handle: #B0B0B0;
+    --fei-switch-track-off: #FFFFFF;
+    --fei-switch-thumb-off: #595959;
+    --fei-switch-track-on: #595959;
+    --fei-switch-thumb-on: #FFFFFF;
+  }
+
+  *,
+  *::before,
+  *::after {
+    -webkit-touch-callout: none;
+  }
+
+  button {
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+  }
+
+  input,
+  textarea {
+    user-select: text;
+    -webkit-user-select: text;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    max-width: 100%;
+    overflow-x: hidden;
+    overscroll-behavior-x: none;
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+    -webkit-touch-callout: none;
+    font-family: var(--font-sans);
+    background-color: var(--fei-bg);
+    color: var(--fei-text-primary);
+  }
+
+  button,
+  input,
+  textarea,
+  select {
+    font-family: inherit;
+  }
+
+  .font-editorial {
+    font-family: var(--font-sans);
+  }
+
+  .font-doc-body {
+    font-family: var(--font-doc-body);
+  }
+
+  .font-latin-punct {
+    font-family: "FeiLatinPunct", var(--font-doc-body);
+  }
+
+  .font-code {
+    font-family: var(--font-mono);
+  }
+}
+
+@keyframes mdict-slide-up {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes mdict-slide-down {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-mdict-up {
+  animation: mdict-slide-up 140ms ease-out both;
+}
+
+.animate-mdict-down {
+  animation: mdict-slide-down 140ms ease-out both;
+}
+
+::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(110, 107, 100, 0.24);
+  border-radius: 3px;
+}
+
+.dark ::-webkit-scrollbar-thumb {
+  background: rgba(120, 120, 120, 0.25);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

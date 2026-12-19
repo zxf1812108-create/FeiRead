@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108">
+  <rect width="108" height="108" rx="24" fill="#1A1A1A"/>
+  <!-- Centered open book + reading lines + bookmark ribbon, scaled to fill web icon gracefully -->
+  <g transform="translate(54 54) scale(1.18) translate(-54 -54)">
+    <!-- Open book silhouette strictly centered at (54, 54) -->
+    <path
+      d="M29 39 A3 3 0 0 1 32 36 H48.5 A5.5 5.5 0 0 1 54 41.5 A5.5 5.5 0 0 1 59.5 36 H76 A3 3 0 0 1 79 39 V66.5 A3 3 0 0 1 76 69.5 H60 A10 10 0 0 0 54 71.5 A10 10 0 0 0 48 69.5 H32 A3 3 0 0 1 29 66.5 Z"
+      fill="none"
+      stroke="#E8E8E8"
+      stroke-width="3.8"
+      stroke-linejoin="round"
+    />
+    <!-- Center spine crease -->
+    <path d="M54 41.5 V70.5" fill="none" stroke="#E8E8E8" stroke-width="3.6" stroke-linecap="round"/>
+    <!-- Left page reading lines -->
+    <path d="M36 46 H47" fill="none" stroke="#E8E8E8" stroke-width="3.0" stroke-linecap="round"/>
+    <path d="M36 53.5 H47" fill="none" stroke="#B8B8B8" stroke-width="2.8" stroke-linecap="round"/>
+    <path d="M36 61 H44" fill="none" stroke="#8A8A8A" stroke-width="2.8" stroke-linecap="round"/>
+    <!-- Right page bookmark ribbon (top-left of right page, aligned with text margin) -->
+    <path d="M59.6 36 H67.0 V48.4 L63.3 45.3 L59.6 48.4 Z" fill="#E8E8E8"/>
+    <!-- Right page reading lines aligned on matching baselines -->
+    <path d="M61 53.5 H72" fill="none" stroke="#B8B8B8" stroke-width="2.8" stroke-linecap="round"/>
+    <path d="M61 61 H69" fill="none" stroke="#8A8A8A" stroke-width="2.8" stroke-linecap="round"/>
+  </g>
+</svg>
