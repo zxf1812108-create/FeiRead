@@ -2667,13 +2667,6 @@ export default function App() {
     const nextDocs = docsRef.current.map((doc) => {
       if (doc.id !== docId) return doc;
       const existing = sanitizeNotesList(doc.notes) ?? [];
-      const isRssDoc =
-        doc.id.startsWith('doc_rss_') ||
-        Boolean(doc.folderId && allRssFolderIdsRef.current.has(doc.folderId));
-      const rssAutoStarPatch =
-        isRssDoc && !doc.starred
-          ? { starred: true, updatedAt: now, syncStatus: 'dirty' as const }
-          : {};
 
       const safeOffset = Math.max(0, Math.round(payload.charOffset));
       const computedBackupAnchor = doc.content
@@ -2694,7 +2687,7 @@ export default function App() {
             updatedAt: now,
           };
           changed = true;
-          return { ...doc, ...rssAutoStarPatch, notes: sanitizeNotesList([...existing, created]) };
+          return { ...doc, notes: sanitizeNotesList([...existing, created]) };
         }
         const prevNote = existing[idx];
         if (!trimmed) {
@@ -2705,10 +2698,18 @@ export default function App() {
             deletedAt: now,
             updatedAt: now,
           };
-          const nextNotes = [...existing];
-          nextNotes[idx] = updated;
+          const nextNotes = sanitizeNotesList(
+            existing.map((item, i) => (i === idx ? updated : item))
+          );
+          const hasRemaining = Boolean(nextNotes?.some((n) => !n.deleted));
           changed = true;
-          return { ...doc, notes: sanitizeNotesList(nextNotes) };
+          return {
+            ...doc,
+            ...(hasRemaining || !doc.starred
+              ? {}
+              : { starred: false, updatedAt: now, syncStatus: 'dirty' as const }),
+            notes: nextNotes,
+          };
         }
         const backfilledBackup =
           prevNote.backupAnchorText ||
@@ -2731,7 +2732,7 @@ export default function App() {
         const nextNotes = [...existing];
         nextNotes[idx] = updated;
         changed = true;
-        return { ...doc, ...rssAutoStarPatch, notes: sanitizeNotesList(nextNotes) };
+        return { ...doc, notes: sanitizeNotesList(nextNotes) };
       }
 
       if (!trimmed) return doc;
@@ -2745,7 +2746,7 @@ export default function App() {
         updatedAt: now,
       };
       changed = true;
-      return { ...doc, ...rssAutoStarPatch, notes: sanitizeNotesList([...existing, created]) };
+      return { ...doc, notes: sanitizeNotesList([...existing, created]) };
     });
 
     if (!changed) return;

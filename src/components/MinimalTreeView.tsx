@@ -8,6 +8,7 @@ import React, {
 } from 'react';
 import { flushSync } from 'react-dom';
 import {
+  Bookmark,
   Check,
   ChevronDown,
   ChevronRight,
@@ -17,7 +18,6 @@ import {
   Pencil,
   RefreshCw,
   Search,
-  Star,
   Wifi,
   X,
 } from 'lucide-react';
@@ -1040,17 +1040,16 @@ export const MinimalTreeView = forwardRef<MinimalTreeViewHandle, MinimalTreeView
               onSelectTarget({ kind: 'doc', id: doc.id });
             }}
             className={`flex-1 min-w-0 flex items-center gap-1.5 text-left text-[15px] leading-snug py-2.5 ${
-              doc.syncStatus === 'remote-only' && !doc.content
+              (doc.syncStatus === 'remote-only' && !doc.content) || Boolean(doc.completedAt)
                 ? 'text-[var(--fei-text-muted)]'
                 : 'text-[var(--fei-text-primary)]'
             }`}
           >
             <span className="truncate">{doc.title || '无标题文档'}</span>
-            {doc.starred && (
-              <Star
-                aria-label="已保留"
-                fill="none"
-                className="w-[13px] h-[13px] shrink-0 text-[var(--fei-text-muted)]/45 eink:text-[var(--fei-text-muted)]"
+            {Array.isArray(doc.notes) && doc.notes.some((n) => !n.deleted) && (
+              <Bookmark
+                aria-label="已加书签"
+                className="w-[13px] h-[13px] shrink-0 text-[var(--fei-text-muted)]/60 eink:text-[var(--fei-text-muted)]"
                 strokeWidth={1.7}
               />
             )}
