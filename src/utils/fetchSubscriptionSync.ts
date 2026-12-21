@@ -24,6 +24,10 @@ export function normalizeSyncedRssSubscriptions(
     fetchRangeDaysEn: raw.fetchRangeDaysEn,
     fetchCountZh: raw.fetchCountZh,
     fetchCountEn: raw.fetchCountEn,
+    showBatchRefreshZh: raw.showBatchRefreshZh,
+    showBatchRefreshEn: raw.showBatchRefreshEn,
+    autoClearCompletedZh: raw.autoClearCompletedZh,
+    autoClearCompletedEn: raw.autoClearCompletedEn,
     autoConvertSimplified: raw.autoConvertSimplified,
     updatedAt: raw.updatedAt,
   });
@@ -38,6 +42,10 @@ export function normalizeSyncedRssSubscriptions(
     fetchRangeDaysEn: normalized.fetchRangeDaysEn,
     fetchCountZh: normalized.fetchCountZh,
     fetchCountEn: normalized.fetchCountEn,
+    showBatchRefreshZh: normalized.showBatchRefreshZh,
+    showBatchRefreshEn: normalized.showBatchRefreshEn,
+    autoClearCompletedZh: normalized.autoClearCompletedZh,
+    autoClearCompletedEn: normalized.autoClearCompletedEn,
     autoConvertSimplified: normalized.autoConvertSimplified,
     updatedAt: normalized.updatedAt,
   };
@@ -54,6 +62,8 @@ export function normalizeSyncedPodcastSubscriptions(
     fetchCount: raw.fetchCount,
     maxRetainCount: raw.maxRetainCount,
     wifiOnlyAudio: raw.wifiOnlyAudio,
+    showBatchRefresh: raw.showBatchRefresh,
+    autoClearCompleted: raw.autoClearCompleted,
     updatedAt: raw.updatedAt,
   });
   return {
@@ -63,6 +73,8 @@ export function normalizeSyncedPodcastSubscriptions(
     fetchCount: normalized.fetchCount,
     maxRetainCount: normalized.maxRetainCount,
     wifiOnlyAudio: normalized.wifiOnlyAudio,
+    showBatchRefresh: normalized.showBatchRefresh,
+    autoClearCompleted: normalized.autoClearCompleted,
     updatedAt: normalized.updatedAt,
   };
 }
@@ -146,6 +158,10 @@ export function fetchSubscriptionsFingerprint(subs?: SyncedFetchSubscriptions): 
           rss.fetchRangeDaysEn ?? 3,
           rss.fetchCountZh ?? 3,
           rss.fetchCountEn ?? 3,
+          rss.showBatchRefreshZh === false ? 0 : 1,
+          rss.showBatchRefreshEn === false ? 0 : 1,
+          rss.autoClearCompletedZh === false ? 0 : 1,
+          rss.autoClearCompletedEn === false ? 0 : 1,
           rss.autoConvertSimplified ? 1 : 0,
           rss.customFeeds
             .map((c) => `${c.id}:${c.lang}:${c.name}:${c.feedUrl}:${c.addedAt}`)
@@ -163,6 +179,8 @@ export function fetchSubscriptionsFingerprint(subs?: SyncedFetchSubscriptions): 
           pod.fetchCount,
           pod.maxRetainCount,
           pod.wifiOnlyAudio ? 1 : 0,
+          pod.showBatchRefresh ? 1 : 0,
+          pod.autoClearCompleted === false ? 0 : 1,
         ].join('#')
       : '';
   return `R:${rssSig}|P:${podSig}`;

@@ -285,12 +285,53 @@ export function useRssSubscriptions({
     [classifyRssFolderDocsForUnsubscribe, findFolderForFeed, persistManaged, persistSeenGuids]
   );
 
+  const clearCompletedForFeed = useCallback(
+    (feedId: string, folderNodeOverride?: FolderNode | null): Set<string> => {
+      const clearedIds = new Set<string>();
+      const feed = getRssFeedById(feedId, settingsRef.current.customFeeds);
+      if (!feed) return clearedIds;
+      const targetFolder = folderNodeOverride ?? findFolderForFeed(feed.id, feed.name);
+      if (!targetFolder) return clearedIds;
+
+      const toClear: Array<{ docId: string; rec?: ManagedRssArticleRecord }> = [];
+      for (const doc of docsRef.current) {
+        if (doc.deleted || doc.folderId !== targetFolder.id) continue;
+        if (!doc.completedAt) continue;
+        const rec = managedRef.current[doc.id];
+        const belongsToFeed =
+          (rec && rec.feedId === feedId) || (!rec && doc.id.startsWith('doc_rss_'));
+        if (!belongsToFeed) continue;
+        if (isRssDocProtectedFromRetention(doc, activeDocIdRef.current)) continue;
+        toClear.push({ docId: doc.id, rec: rec && rec.feedId === feedId ? rec : undefined });
+      }
+      if (toClear.length === 0) return clearedIds;
+
+      const nextManaged: ManagedRssArticleMap = { ...managedRef.current };
+      let nextSeen = { ...seenGuidsRef.current };
+      const trashedList: string[] = [];
+      for (const { docId, rec } of toClear) {
+        clearedIds.add(docId);
+        trashedList.push(docId);
+        if (rec) {
+          nextSeen = addSeenRssGuid(nextSeen, feedId, rec.articleGuid);
+          delete nextManaged[docId];
+        }
+      }
+      persistSeenGuids(nextSeen);
+      persistManaged(nextManaged);
+      onTrashDocsRef.current(trashedList);
+      return clearedIds;
+    },
+    [findFolderForFeed, persistManaged, persistSeenGuids]
+  );
+
   const applyRetentionForFeed = useCallback(
     (
       feedId: string,
       maxRetainCount: number,
       newlyImportedDocIds?: Set<string>,
-      folderNodeOverride?: FolderNode | null
+      folderNodeOverride?: FolderNode | null,
+      excludeDocIds?: Set<string>
     ): number => {
       if (maxRetainCount <= 0) return 0;
       const feed = getRssFeedById(feedId, settingsRef.current.customFeeds);
@@ -301,7 +342,7 @@ export function useRssSubscriptions({
 
       const folderDocsById = new Map<string, ArticleDoc>();
       for (const d of docsRef.current) {
-        if (!d.deleted && d.folderId === targetFolder.id) {
+        if (!d.deleted && d.folderId === targetFolder.id && !excludeDocIds?.has(d.id)) {
           folderDocsById.set(d.id, d);
         }
       }
@@ -462,6 +503,18 @@ export function useRssSubscriptions({
             totalCount: targetIds.length,
           }));
 
+          const existingFolder = findFolderForFeed(feed.id, feed.name);
+          const autoClearEnabled =
+            feed.lang === 'en'
+              ? settingsRef.current.autoClearCompletedEn
+              : settingsRef.current.autoClearCompletedZh;
+          const clearedCompletedIds = autoClearEnabled
+            ? clearCompletedForFeed(feedId, existingFolder)
+            : new Set<string>();
+          if (clearedCompletedIds.size > 0) {
+            totalPruned += clearedCompletedIds.size;
+          }
+
           const listRes = await fetchRssFeedEntries(feed, signal);
           if (signal.aborted || !settingsRef.current.subscribedIds.includes(feedId)) {
             continue;
@@ -475,7 +528,6 @@ export function useRssSubscriptions({
           }
 
           const seenSet = new Set(seenGuidsRef.current[feedId] || []);
-          const existingFolder = findFolderForFeed(feed.id, feed.name);
 
           // Filter entries strictly by per-language configured date range (0 = unlimited).
           // Undated listing entries (pubDateMs <= 0) pass through to article-page date verification.
@@ -600,7 +652,8 @@ export function useRssSubscriptions({
                 feedId,
                 feedMaxRetain,
                 newlyImportedDocIds,
-                folderNode
+                folderNode,
+                clearedCompletedIds
               );
             }
           }
@@ -610,7 +663,8 @@ export function useRssSubscriptions({
               feedId,
               getRssMaxRetainCount(settingsRef.current, feed.lang),
               newlyImportedDocIds,
-              folderNode
+              folderNode,
+              clearedCompletedIds
             );
           }
         }
@@ -674,7 +728,14 @@ export function useRssSubscriptions({
         }
       }
     },
-    [applyRetentionForFeed, findFolderForFeed, persistManaged, persistSeenGuids, persistSettings]
+    [
+      applyRetentionForFeed,
+      clearCompletedForFeed,
+      findFolderForFeed,
+      persistManaged,
+      persistSeenGuids,
+      persistSettings,
+    ]
   );
 
   const refreshRssBatch = useCallback(
@@ -987,6 +1048,36 @@ export function useRssSubscriptions({
     [persistSettings]
   );
 
+  const updateRssShowBatchRefresh = useCallback(
+    (lang: RssFeedLang, enabled: boolean) => {
+      persistSettings(
+        {
+          ...settingsRef.current,
+          ...(lang === 'en'
+            ? { showBatchRefreshEn: enabled }
+            : { showBatchRefreshZh: enabled }),
+        },
+        true
+      );
+    },
+    [persistSettings]
+  );
+
+  const updateRssAutoClearCompleted = useCallback(
+    (lang: RssFeedLang, enabled: boolean) => {
+      persistSettings(
+        {
+          ...settingsRef.current,
+          ...(lang === 'en'
+            ? { autoClearCompletedEn: enabled }
+            : { autoClearCompletedZh: enabled }),
+        },
+        true
+      );
+    },
+    [persistSettings]
+  );
+
   const resetRssSeenGuids = useCallback(
     (feedId: string) => {
       const feed = getRssFeedById(feedId, settingsRef.current.customFeeds);
@@ -1134,13 +1225,23 @@ export function useRssSubscriptions({
       if (folder) {
         allIds.add(folder.id);
         if (subscribedSet.has(feed.id)) {
-          subscribedMap[folder.id] = feed.id;
+          const allowBatchBtn =
+            feed.lang === 'en' ? settings.showBatchRefreshEn : settings.showBatchRefreshZh;
+          if (allowBatchBtn) {
+            subscribedMap[folder.id] = feed.id;
+          }
         }
       }
     }
 
     return { rssFolderIdToFeedId: subscribedMap, allRssFolderIds: allIds };
-  }, [folders, settings.subscribedIds, settings.customFeeds]);
+  }, [
+    folders,
+    settings.subscribedIds,
+    settings.customFeeds,
+    settings.showBatchRefreshZh,
+    settings.showBatchRefreshEn,
+  ]);
 
   return {
     rssSettings: settings,
@@ -1157,6 +1258,8 @@ export function useRssSubscriptions({
     updateRssFetchCount,
     updateRssFetchRangeDays,
     updateRssAutoConvertSimplified,
+    updateRssShowBatchRefresh,
+    updateRssAutoClearCompleted,
     resetRssSeenGuids,
     reorderRssFeeds,
     syncRssNow: async (options?: { silent?: boolean; lang?: RssFeedLang }): Promise<void> => {

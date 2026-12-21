@@ -183,6 +183,8 @@ interface SyncModalProps {
   onChangePodcastFetchCount: (count: number) => void;
   onChangePodcastMaxRetainCount: (count: number) => void;
   onChangePodcastWifiOnly: (wifiOnly: boolean) => void;
+  onChangePodcastShowBatchRefresh: (enabled: boolean) => void;
+  onChangePodcastAutoClearCompleted: (enabled: boolean) => void;
   onReorderPodcasts: (orderedIds: string[], commit?: boolean) => void;
   onSyncPodcastsNow: () => void;
   onCancelPodcastSync: () => void;
@@ -201,6 +203,8 @@ interface SyncModalProps {
   onChangeRssFetchCount: (lang: RssFeedLang, count: number) => void;
   onChangeRssFetchRangeDays: (lang: RssFeedLang, days: number) => void;
   onChangeRssAutoConvertSimplified: (enabled: boolean) => void;
+  onChangeRssShowBatchRefresh: (lang: RssFeedLang, enabled: boolean) => void;
+  onChangeRssAutoClearCompleted: (lang: RssFeedLang, enabled: boolean) => void;
   onResetRssSeen: (feedId: string) => void;
   onReorderRssFeeds: (orderedIds: string[], commit?: boolean) => void;
   onSyncRssNow: (lang?: RssFeedLang) => void;
@@ -272,6 +276,8 @@ export const SyncModal: React.FC<SyncModalProps> = ({
   onChangePodcastFetchCount,
   onChangePodcastMaxRetainCount,
   onChangePodcastWifiOnly,
+  onChangePodcastShowBatchRefresh,
+  onChangePodcastAutoClearCompleted,
   onReorderPodcasts,
   onSyncPodcastsNow,
   onCancelPodcastSync,
@@ -286,6 +292,8 @@ export const SyncModal: React.FC<SyncModalProps> = ({
   onChangeRssFetchCount,
   onChangeRssFetchRangeDays,
   onChangeRssAutoConvertSimplified,
+  onChangeRssShowBatchRefresh,
+  onChangeRssAutoClearCompleted,
   onResetRssSeen,
   onReorderRssFeeds,
   onSyncRssNow,
@@ -1860,7 +1868,7 @@ export const SyncModal: React.FC<SyncModalProps> = ({
                           </div>
                         </div>
                         <p className="text-[11px] leading-relaxed text-[var(--fei-text-muted)]">
-                          超出后自动将较旧期数文稿移入回收站并删除对应音频；正在阅读、已划线、书签/笔记与星标文档自动保护。
+                          超出后自动将较旧期数文稿移入回收站并删除对应音频；正在阅读与已加书签文档自动保护。
                         </p>
                       </div>
 
@@ -1884,6 +1892,69 @@ export const SyncModal: React.FC<SyncModalProps> = ({
                           <span
                             className={`inline-block h-[16px] w-[16px] rounded-full transition-transform duration-150 ${
                               podcastSettings.wifiOnlyAudio
+                                ? 'translate-x-[20px] bg-[var(--fei-switch-thumb-on)]'
+                                : 'translate-x-[2px] bg-[var(--fei-switch-thumb-off)]'
+                            }`}
+                          />
+                        </button>
+                      </div>
+
+                      {/* 显示换一批按钮 */}
+                      <div className="flex items-center justify-between gap-3 px-3.5 h-11">
+                        <span className="text-[13px] font-medium text-[var(--fei-text-primary)]">
+                          显示换一批按钮
+                        </span>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={podcastSettings.showBatchRefresh}
+                          aria-label="切换播客目录换一批按钮"
+                          onClick={() =>
+                            onChangePodcastShowBatchRefresh(!podcastSettings.showBatchRefresh)
+                          }
+                          className={`relative inline-flex h-[22px] w-[40px] shrink-0 items-center rounded-full border transition-colors duration-150 cursor-pointer ${
+                            podcastSettings.showBatchRefresh
+                              ? 'bg-[var(--fei-switch-track-on)] border-[var(--fei-switch-track-on)]'
+                              : 'bg-[var(--fei-switch-track-off)] border-[var(--fei-border-strong)]'
+                          }`}
+                        >
+                          <span
+                            className={`inline-block h-[16px] w-[16px] rounded-full transition-transform duration-150 ${
+                              podcastSettings.showBatchRefresh
+                                ? 'translate-x-[20px] bg-[var(--fei-switch-thumb-on)]'
+                                : 'translate-x-[2px] bg-[var(--fei-switch-thumb-off)]'
+                            }`}
+                          />
+                        </button>
+                      </div>
+
+                      {/* 自动清除已读完文档 */}
+                      <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
+                        <div className="min-w-0 flex-1">
+                          <div className="text-[13px] font-medium text-[var(--fei-text-primary)]">
+                            自动清除已读完文档
+                          </div>
+                          <div className="text-[11px] leading-snug text-[var(--fei-text-muted)] mt-0.5">
+                            刷新时自动清理已读完期数（以文档阅读为准，已加书签与正在阅读保护）
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={podcastSettings.autoClearCompleted}
+                          aria-label="切换播客自动清除已读完文档"
+                          onClick={() =>
+                            onChangePodcastAutoClearCompleted(!podcastSettings.autoClearCompleted)
+                          }
+                          className={`relative inline-flex h-[22px] w-[40px] shrink-0 items-center rounded-full border transition-colors duration-150 cursor-pointer ${
+                            podcastSettings.autoClearCompleted
+                              ? 'bg-[var(--fei-switch-track-on)] border-[var(--fei-switch-track-on)]'
+                              : 'bg-[var(--fei-switch-track-off)] border-[var(--fei-border-strong)]'
+                          }`}
+                        >
+                          <span
+                            className={`inline-block h-[16px] w-[16px] rounded-full transition-transform duration-150 ${
+                              podcastSettings.autoClearCompleted
                                 ? 'translate-x-[20px] bg-[var(--fei-switch-thumb-on)]'
                                 : 'translate-x-[2px] bg-[var(--fei-switch-thumb-off)]'
                             }`}
@@ -2130,7 +2201,7 @@ export const SyncModal: React.FC<SyncModalProps> = ({
                           </div>
                         </div>
                         <p className="text-[11px] leading-relaxed text-[var(--fei-text-muted)]">
-                          超出后自动将较旧文章移入回收站；正在阅读、已划线与书签/笔记文档自动保护。
+                          超出后自动将较旧文章移入回收站；正在阅读与已加书签文档自动保护。
                         </p>
                       </div>
 
@@ -2169,6 +2240,85 @@ export const SyncModal: React.FC<SyncModalProps> = ({
                           </button>
                         </div>
                       )}
+
+                      {/* 显示换一批按钮 */}
+                      {(() => {
+                        const showBatch =
+                          activeRssLang === 'en'
+                            ? rssSettings.showBatchRefreshEn
+                            : rssSettings.showBatchRefreshZh;
+                        return (
+                          <div className="flex items-center justify-between gap-3 px-3.5 h-11">
+                            <span className="text-[13px] font-medium text-[var(--fei-text-primary)]">
+                              显示换一批按钮
+                            </span>
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-checked={showBatch}
+                              aria-label={`切换${activeRssLang === 'en' ? '英文' : '中文'} RSS 目录换一批按钮`}
+                              onClick={() =>
+                                onChangeRssShowBatchRefresh(activeRssLang, !showBatch)
+                              }
+                              className={`relative inline-flex h-[22px] w-[40px] shrink-0 items-center rounded-full border transition-colors duration-150 cursor-pointer ${
+                                showBatch
+                                  ? 'bg-[var(--fei-switch-track-on)] border-[var(--fei-switch-track-on)]'
+                                  : 'bg-[var(--fei-switch-track-off)] border-[var(--fei-border-strong)]'
+                              }`}
+                            >
+                              <span
+                                className={`inline-block h-[16px] w-[16px] rounded-full transition-transform duration-150 ${
+                                  showBatch
+                                    ? 'translate-x-[20px] bg-[var(--fei-switch-thumb-on)]'
+                                    : 'translate-x-[2px] bg-[var(--fei-switch-thumb-off)]'
+                                }`}
+                              />
+                            </button>
+                          </div>
+                        );
+                      })()}
+
+                      {/* 自动清除已读完文档 */}
+                      {(() => {
+                        const autoClear =
+                          activeRssLang === 'en'
+                            ? rssSettings.autoClearCompletedEn
+                            : rssSettings.autoClearCompletedZh;
+                        return (
+                          <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
+                            <div className="min-w-0 flex-1">
+                              <div className="text-[13px] font-medium text-[var(--fei-text-primary)]">
+                                自动清除已读完文档
+                              </div>
+                              <div className="text-[11px] leading-snug text-[var(--fei-text-muted)] mt-0.5">
+                                刷新时自动清理已读完文章（已加书签与正在阅读保护）
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-checked={autoClear}
+                              aria-label={`切换${activeRssLang === 'en' ? '英文' : '中文'} RSS 自动清除已读完文档`}
+                              onClick={() =>
+                                onChangeRssAutoClearCompleted(activeRssLang, !autoClear)
+                              }
+                              className={`relative inline-flex h-[22px] w-[40px] shrink-0 items-center rounded-full border transition-colors duration-150 cursor-pointer ${
+                                autoClear
+                                  ? 'bg-[var(--fei-switch-track-on)] border-[var(--fei-switch-track-on)]'
+                                  : 'bg-[var(--fei-switch-track-off)] border-[var(--fei-border-strong)]'
+                              }`}
+                            >
+                              <span
+                                className={`inline-block h-[16px] w-[16px] rounded-full transition-transform duration-150 ${
+                                  autoClear
+                                    ? 'translate-x-[20px] bg-[var(--fei-switch-thumb-on)]'
+                                    : 'translate-x-[2px] bg-[var(--fei-switch-thumb-off)]'
+                                }`}
+                              />
+                            </button>
+                          </div>
+                        );
+                      })()}
 
                       {/* 同步状态与立即更新 */}
                       <div className="px-3.5 py-2.5 flex items-center justify-between gap-2">

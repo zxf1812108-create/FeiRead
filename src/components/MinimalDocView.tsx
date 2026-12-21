@@ -115,6 +115,7 @@ interface MinimalDocViewProps {
   onViewStateChange: (state: DocViewStateSnapshot) => void;
   onReadProgressChange?: (progress: number) => void;
   onReadMetricsChange?: (metrics: DocReadMetrics) => void;
+  onDocCompleted?: (docId: string) => void;
   onVisibleNotesChange?: (visibleNoteIds: string[]) => void;
   onOpenNoteFromMargin?: (noteId: string) => void;
   onQuickBookmarkTap?: () => void;
@@ -791,6 +792,7 @@ export const MinimalDocView = forwardRef<MinimalDocViewHandle, MinimalDocViewPro
       onViewStateChange,
       onReadProgressChange,
       onReadMetricsChange,
+      onDocCompleted,
       onVisibleNotesChange,
       onOpenNoteFromMargin,
       onQuickBookmarkTap,
@@ -958,6 +960,31 @@ export const MinimalDocView = forwardRef<MinimalDocViewHandle, MinimalDocViewPro
     onReadProgressChangeRef.current = onReadProgressChange;
     const onReadMetricsChangeRef = useRef(onReadMetricsChange);
     onReadMetricsChangeRef.current = onReadMetricsChange;
+    const onDocCompletedRef = useRef(onDocCompleted);
+    onDocCompletedRef.current = onDocCompleted;
+    const completionTimerRef = useRef<number | null>(null);
+    const completionTimerModeRef = useRef<'single' | 'end' | null>(null);
+    const completedFiredDocIdRef = useRef<string | null>(null);
+    const docCompletedAtRef = useRef<number | undefined>(doc.completedAt);
+    docCompletedAtRef.current = doc.completedAt;
+    const docIdRef = useRef(doc.id);
+    docIdRef.current = doc.id;
+
+    useEffect(() => {
+      completedFiredDocIdRef.current = null;
+      completionTimerModeRef.current = null;
+      if (completionTimerRef.current !== null) {
+        window.clearTimeout(completionTimerRef.current);
+        completionTimerRef.current = null;
+      }
+      return () => {
+        if (completionTimerRef.current !== null) {
+          window.clearTimeout(completionTimerRef.current);
+          completionTimerRef.current = null;
+        }
+        completionTimerModeRef.current = null;
+      };
+    }, [doc.id]);
     const onVisibleNotesChangeRef = useRef(onVisibleNotesChange);
     onVisibleNotesChangeRef.current = onVisibleNotesChange;
     const onOpenNoteFromMarginRef = useRef(onOpenNoteFromMargin);
@@ -1446,6 +1473,58 @@ export const MinimalDocView = forwardRef<MinimalDocViewHandle, MinimalDocViewPro
     const computeReadProgress = (exactCharOffset?: number): number =>
       computeReadMetrics(exactCharOffset).progress;
 
+    const cancelCompletionTimer = () => {
+      if (completionTimerRef.current !== null) {
+        window.clearTimeout(completionTimerRef.current);
+        completionTimerRef.current = null;
+      }
+      completionTimerModeRef.current = null;
+    };
+
+    const evaluateCompletion = (metrics: DocReadMetrics) => {
+      const currentDocId = docIdRef.current;
+      if (docCompletedAtRef.current || completedFiredDocIdRef.current === currentDocId) {
+        cancelCompletionTimer();
+        return;
+      }
+      const raw = contentRef.current;
+      const el = scrollRef.current;
+      const articleEl = articleRef.current;
+      if (!raw.trim() || !el || !articleEl || el.clientHeight <= 0) {
+        cancelCompletionTimer();
+        return;
+      }
+      const containerRect = el.getBoundingClientRect();
+      const articleRect = articleEl.getBoundingClientRect();
+      const baseOffset = el.scrollTop - containerRect.top;
+      const articleBottom = articleRect.bottom + baseOffset;
+      const effectiveMax = Math.max(0, articleBottom - el.clientHeight);
+      const isSingleScreen = metrics.totalPages === 1 && effectiveMax <= 4;
+      const isAtEnd =
+        !isSingleScreen && (el.scrollTop >= effectiveMax - 24 || metrics.progress >= 98);
+
+      if (!isSingleScreen && !isAtEnd) {
+        cancelCompletionTimer();
+        return;
+      }
+
+      const mode: 'single' | 'end' = isSingleScreen ? 'single' : 'end';
+      if (completionTimerModeRef.current === mode && completionTimerRef.current !== null) {
+        return;
+      }
+      cancelCompletionTimer();
+      completionTimerModeRef.current = mode;
+      const dwellMs = mode === 'single' ? 5000 : 2000;
+      completionTimerRef.current = window.setTimeout(() => {
+        completionTimerRef.current = null;
+        completionTimerModeRef.current = null;
+        if (docIdRef.current !== currentDocId) return;
+        if (docCompletedAtRef.current || completedFiredDocIdRef.current === currentDocId) return;
+        completedFiredDocIdRef.current = currentDocId;
+        onDocCompletedRef.current?.(currentDocId);
+      }, dwellMs);
+    };
+
     const reportReadProgress = (exactCharOffset?: number): number => {
       const metrics = computeReadMetrics(exactCharOffset);
       if (metrics.progress !== lastReportedProgressRef.current) {
@@ -1457,6 +1536,7 @@ export const MinimalDocView = forwardRef<MinimalDocViewHandle, MinimalDocViewPro
         lastReportedPageKeyRef.current = pageKey;
         onReadMetricsChangeRef.current?.(metrics);
       }
+      evaluateCompletion(metrics);
       return metrics.progress;
     };
 

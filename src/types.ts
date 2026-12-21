@@ -56,6 +56,7 @@ export interface ArticleDoc {
   tags: string[];
   starred: boolean;
   readProgress: number; // 0 to 100
+  completedAt?: number;
   lastReadAt: number | null;
   lastMode?: 'read' | 'edit';
   lastScrollTop?: number;
@@ -99,6 +100,7 @@ export interface ManifestDocEntry {
   tags: string[];
   starred: boolean;
   readProgress: number;
+  completedAt?: number;
   lastReadAt?: number | null;
   lastMode?: 'read' | 'edit';
   lastScrollTop?: number;
@@ -162,6 +164,10 @@ export interface SyncedRssSubscriptions {
   fetchRangeDaysEn?: number;
   fetchCountZh?: number;
   fetchCountEn?: number;
+  showBatchRefreshZh?: boolean;
+  showBatchRefreshEn?: boolean;
+  autoClearCompletedZh?: boolean;
+  autoClearCompletedEn?: boolean;
   autoConvertSimplified: boolean;
   updatedAt: number;
 }
@@ -173,6 +179,8 @@ export interface SyncedPodcastSubscriptions {
   fetchCount: number;
   maxRetainCount: number;
   wifiOnlyAudio: boolean;
+  showBatchRefresh?: boolean;
+  autoClearCompleted?: boolean;
   updatedAt: number;
 }
 

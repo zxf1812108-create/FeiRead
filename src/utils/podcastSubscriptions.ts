@@ -33,6 +33,8 @@ export interface PodcastSubscriptionSettings {
   fetchCount: number; // default 1
   maxRetainCount: number; // default 3, 0 = unlimited; when > 0, always >= fetchCount
   wifiOnlyAudio: boolean;
+  showBatchRefresh: boolean; // default false
+  autoClearCompleted: boolean; // default true
   lastAutoCheckAt: number;
   lastAutoCheckDateKey: string;
   updatedAt: number;
@@ -73,6 +75,8 @@ export const DEFAULT_PODCAST_SETTINGS: PodcastSubscriptionSettings = {
   fetchCount: 1,
   maxRetainCount: 3,
   wifiOnlyAudio: false,
+  showBatchRefresh: false,
+  autoClearCompleted: true,
   lastAutoCheckAt: 0,
   lastAutoCheckDateKey: '',
   updatedAt: 0,
@@ -166,6 +170,11 @@ export function normalizePodcastSettings(
   const maxRetainCount = rawRetain <= 0 ? 0 : Math.max(fetchCount, Math.min(100, rawRetain));
 
   const wifiOnlyAudio = Boolean(raw?.wifiOnlyAudio);
+  const showBatchRefresh = Boolean(raw?.showBatchRefresh);
+  const autoClearCompleted =
+    typeof raw?.autoClearCompleted === 'boolean'
+      ? raw.autoClearCompleted
+      : DEFAULT_PODCAST_SETTINGS.autoClearCompleted;
   const rawUpdatedAt =
     typeof raw?.updatedAt === 'number' && Number.isFinite(raw.updatedAt) && raw.updatedAt > 0
       ? Math.round(raw.updatedAt)
@@ -175,7 +184,9 @@ export function normalizePodcastSettings(
     podcastOrderCustomized ||
     fetchCount !== DEFAULT_PODCAST_SETTINGS.fetchCount ||
     maxRetainCount !== DEFAULT_PODCAST_SETTINGS.maxRetainCount ||
-    wifiOnlyAudio !== DEFAULT_PODCAST_SETTINGS.wifiOnlyAudio;
+    wifiOnlyAudio !== DEFAULT_PODCAST_SETTINGS.wifiOnlyAudio ||
+    showBatchRefresh !== DEFAULT_PODCAST_SETTINGS.showBatchRefresh ||
+    autoClearCompleted !== DEFAULT_PODCAST_SETTINGS.autoClearCompleted;
 
   return {
     subscribedIds,
@@ -184,6 +195,8 @@ export function normalizePodcastSettings(
     fetchCount,
     maxRetainCount,
     wifiOnlyAudio,
+    showBatchRefresh,
+    autoClearCompleted,
     lastAutoCheckAt:
       typeof raw?.lastAutoCheckAt === 'number' && Number.isFinite(raw.lastAutoCheckAt)
         ? raw.lastAutoCheckAt
@@ -453,10 +466,9 @@ export function pruneExpiredPendingPodcastTranscripts(
 }
 
 /**
- * Determines whether a managed podcast doc is protected from automatic retention pruning:
+ * Determines whether a managed podcast doc is protected from automatic pruning:
  * - Currently opened/reading doc
- * - Has active bookmarks or reading notes
- * - Is starred
+ * - Has active bookmarks / reading notes
  */
 export function isPodcastDocProtectedFromRetention(
   doc: ArticleDoc,
@@ -464,7 +476,6 @@ export function isPodcastDocProtectedFromRetention(
 ): boolean {
   if (!doc) return true;
   if (activeDocId && doc.id === activeDocId) return true;
-  if (doc.starred) return true;
   if (Array.isArray(doc.notes) && doc.notes.some((n) => !n.deleted)) return true;
   return false;
 }

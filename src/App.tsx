@@ -2303,6 +2303,18 @@ export default function App() {
     }
   };
 
+  const handleMarkDocCompleted = (docId: string) => {
+    const current = docsRef.current.find((d) => d.id === docId);
+    if (!current || current.deleted || current.completedAt) return;
+    const now = Date.now();
+    const nextDocs = docsRef.current.map((d) =>
+      d.id === docId ? { ...d, completedAt: now, updatedAt: now } : d
+    );
+    docsRef.current = nextDocs;
+    setDocs(nextDocs);
+    markAutoCatalogDirty();
+  };
+
   const handleOpenDoc = (docId: string) => {
     const reqId = ++openDocReqIdRef.current;
 
@@ -3153,13 +3165,18 @@ export default function App() {
     podcastSettings,
     podcastSyncStatus,
     syncedDocCountByPodcast,
+    podcastFolderIdToId,
+    refreshingPodcastId,
     getPodcastUnsubscribeImpact,
     togglePodcastSubscription,
     updatePodcastFetchCount,
     updatePodcastMaxRetainCount,
     updatePodcastWifiOnlyAudio,
+    updatePodcastShowBatchRefresh,
+    updatePodcastAutoClearCompleted,
     reorderPodcasts,
     syncPodcastsNow,
+    refreshPodcastBatch,
     cancelPodcastSync,
     applySyncedPodcastSettings,
   } = usePodcastSubscriptions({
@@ -3208,6 +3225,8 @@ export default function App() {
     updateRssFetchCount,
     updateRssFetchRangeDays,
     updateRssAutoConvertSimplified,
+    updateRssShowBatchRefresh,
+    updateRssAutoClearCompleted,
     resetRssSeenGuids,
     reorderRssFeeds,
     syncRssNow,
@@ -6460,6 +6479,7 @@ export default function App() {
                 prev === metrics.progressDecimals ? prev : metrics.progressDecimals
               );
             }}
+            onDocCompleted={handleMarkDocCompleted}
             onOpenNoteFromMargin={handleOpenNoteFromMargin}
             onQuickBookmarkTap={handleOpenNotePopover}
             onCenterTapAudioToggle={
@@ -6522,9 +6542,12 @@ export default function App() {
             onMoveFolderToPosition={handleMoveFolderToPosition}
             onMoveDocToPosition={handleMoveDocToPosition}
             rssFolderIdToFeedId={rssFolderIdToFeedId}
+            podcastFolderIdToId={podcastFolderIdToId}
             folderCategoryById={folderCategoryById}
             refreshingRssFeedId={refreshingRssFeedId}
+            refreshingPodcastId={refreshingPodcastId}
             onRefreshRssBatch={(feedId) => void refreshRssBatch(feedId)}
+            onRefreshPodcastBatch={(podcastId) => void refreshPodcastBatch(podcastId)}
           />
         )}
       </main>
@@ -7250,6 +7273,8 @@ export default function App() {
           onChangePodcastFetchCount={updatePodcastFetchCount}
           onChangePodcastMaxRetainCount={updatePodcastMaxRetainCount}
           onChangePodcastWifiOnly={updatePodcastWifiOnlyAudio}
+          onChangePodcastShowBatchRefresh={updatePodcastShowBatchRefresh}
+          onChangePodcastAutoClearCompleted={updatePodcastAutoClearCompleted}
           onReorderPodcasts={reorderPodcasts}
           onSyncPodcastsNow={syncPodcastsNow}
           onCancelPodcastSync={cancelPodcastSync}
@@ -7264,6 +7289,8 @@ export default function App() {
           onChangeRssFetchCount={updateRssFetchCount}
           onChangeRssFetchRangeDays={updateRssFetchRangeDays}
           onChangeRssAutoConvertSimplified={updateRssAutoConvertSimplified}
+          onChangeRssShowBatchRefresh={updateRssShowBatchRefresh}
+          onChangeRssAutoClearCompleted={updateRssAutoClearCompleted}
           onResetRssSeen={resetRssSeenGuids}
           onReorderRssFeeds={reorderRssFeeds}
           onSyncRssNow={(lang) => syncRssNow({ lang })}

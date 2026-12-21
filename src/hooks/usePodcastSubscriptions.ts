@@ -138,6 +138,7 @@ export function usePodcastSubscriptions({
     lastSummary: '',
   });
   const [managedVersion, setManagedVersion] = useState(0);
+  const [refreshingPodcastId, setRefreshingPodcastId] = useState<string | null>(null);
 
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
@@ -296,10 +297,54 @@ export function usePodcastSubscriptions({
     [classifyPodcastFolderDocsForUnsubscribe, findFolderForPodcast]
   );
 
+  const clearCompletedForPodcast = useCallback(
+    async (podcastId: string, folderNodeOverride?: FolderNode | null): Promise<Set<string>> => {
+      const clearedIds = new Set<string>();
+      const podcast = getCuratedPodcastById(podcastId);
+      if (!podcast) return clearedIds;
+      const targetFolder = folderNodeOverride ?? findFolderForPodcast(podcast.id, podcast.name);
+      if (!targetFolder) return clearedIds;
+
+      const toClear: Array<{ docId: string; rec?: ManagedPodcastEpisodeRecord }> = [];
+      for (const doc of docsRef.current) {
+        if (doc.deleted || doc.folderId !== targetFolder.id) continue;
+        if (!doc.completedAt) continue;
+        const rec = managedRef.current[doc.id];
+        const belongsToPodcast =
+          (rec && rec.podcastId === podcastId) || (!rec && doc.id.startsWith('doc_pod_'));
+        if (!belongsToPodcast) continue;
+        if (isPodcastDocProtectedFromRetention(doc, activeDocIdRef.current)) continue;
+        toClear.push({
+          docId: doc.id,
+          rec: rec && rec.podcastId === podcastId ? rec : undefined,
+        });
+      }
+      if (toClear.length === 0) return clearedIds;
+
+      const nextManaged: ManagedPodcastEpisodeMap = { ...managedRef.current };
+      let nextSeen = { ...seenGuidsRef.current };
+      const trashedList: string[] = [];
+      for (const { docId, rec } of toClear) {
+        clearedIds.add(docId);
+        trashedList.push(docId);
+        if (rec) {
+          nextSeen = addSeenPodcastGuid(nextSeen, podcastId, rec.episodeGuid);
+          delete nextManaged[docId];
+        }
+        await cleanupManagedAudioForDoc(docId, rec);
+      }
+      persistSeenGuids(nextSeen);
+      persistManaged(nextManaged);
+      onTrashDocsRef.current(trashedList);
+      return clearedIds;
+    },
+    [cleanupManagedAudioForDoc, findFolderForPodcast, persistManaged, persistSeenGuids]
+  );
+
   /**
    * Apply per-podcast retention limit for a subscribed podcast folder:
    * - Only prunes system-managed podcast docs (never manual user docs).
-   * - Protects currently open doc, highlighted docs, bookmarked/noted docs, and starred docs.
+   * - Protects currently open doc and bookmarked/noted docs.
    * - Moves pruned docs to trash and immediately deletes their managed local audio files.
    */
   const applyRetentionForPodcast = useCallback(
@@ -307,7 +352,8 @@ export function usePodcastSubscriptions({
       podcastId: string,
       maxRetainCount: number,
       newlyImportedDocIds?: Set<string>,
-      folderNodeOverride?: FolderNode | null
+      folderNodeOverride?: FolderNode | null,
+      excludeDocIds?: Set<string>
     ): Promise<number> => {
       if (maxRetainCount <= 0) return 0; // 0 = unlimited
       const podcast = getCuratedPodcastById(podcastId);
@@ -318,7 +364,7 @@ export function usePodcastSubscriptions({
 
       const folderDocsById = new Map<string, ArticleDoc>();
       for (const d of docsRef.current) {
-        if (!d.deleted && d.folderId === targetFolder.id) {
+        if (!d.deleted && d.folderId === targetFolder.id && !excludeDocIds?.has(d.id)) {
           folderDocsById.set(d.id, d);
         }
       }
@@ -544,7 +590,11 @@ export function usePodcastSubscriptions({
   );
 
   const syncSubscriptions = useCallback(
-    async (options?: { podcastIds?: string[]; silent?: boolean }) => {
+    async (options?: {
+      podcastIds?: string[];
+      silent?: boolean;
+      isBatchRefresh?: boolean;
+    }): Promise<{ imported: number; failed: boolean; aborted: boolean }> => {
       const orderIndex = new Map<string, number>();
       settingsRef.current.podcastOrder.forEach((id, idx) => orderIndex.set(id, idx));
       const rawTargetIds =
@@ -559,15 +609,17 @@ export function usePodcastSubscriptions({
         if (!options?.silent) {
           onToastRef.current('请先勾选播客');
         }
-        return;
+        return { imported: 0, failed: false, aborted: false };
       }
 
       if (runningRef.current) {
-        if (!pendingTargetIdsRef.current) {
-          pendingTargetIdsRef.current = new Set<string>();
+        if (!options?.silent) {
+          if (!pendingTargetIdsRef.current) {
+            pendingTargetIdsRef.current = new Set<string>();
+          }
+          for (const id of targetIds) pendingTargetIdsRef.current.add(id);
         }
-        for (const id of targetIds) pendingTargetIdsRef.current.add(id);
-        return;
+        return { imported: 0, failed: false, aborted: false };
       }
 
       const net = await getDeviceNetworkStatus();
@@ -575,7 +627,7 @@ export function usePodcastSubscriptions({
         if (!options?.silent) {
           onToastRef.current('无网络');
         }
-        return;
+        return { imported: 0, failed: true, aborted: false };
       }
 
       runningRef.current = true;
@@ -634,6 +686,14 @@ export function usePodcastSubscriptions({
             completedCount: pIdx,
             totalCount: targetIds.length,
           }));
+
+          const existingPodFolder = findFolderForPodcast(podcast.id, podcast.name);
+          const clearedCompletedIds = settingsRef.current.autoClearCompleted
+            ? await clearCompletedForPodcast(podcastId, existingPodFolder)
+            : new Set<string>();
+          if (clearedCompletedIds.size > 0) {
+            totalPruned += clearedCompletedIds.size;
+          }
 
           const seenSet = new Set(seenGuidsRef.current[podcastId] || []);
           const pendingForPodcast = pendingTranscriptsRef.current[podcastId] || {};
@@ -725,9 +785,9 @@ export function usePodcastSubscriptions({
               continue;
             }
 
-            if (!isPendingRetry && prevWatermarkMs > 0) {
+            if (!isPendingRetry && !options?.isBatchRefresh && prevWatermarkMs > 0) {
               // Subsequent updates: ONLY download new episodes strictly newer than the latest ever downloaded
-              // (Pending retries within 7 days bypass this watermark so delayed transcripts are never lost)
+              // (Pending retries within 7 days and explicit batch refresh bypass this watermark)
               if (hasValidEpPub && parsedEpPubMs <= prevWatermarkMs) {
                 continue;
               }
@@ -903,7 +963,8 @@ export function usePodcastSubscriptions({
               podcastId,
               settingsRef.current.maxRetainCount,
               newlyImportedDocIds,
-              folderNode
+              folderNode,
+              clearedCompletedIds
             );
             totalPruned += pruned;
           }
@@ -1005,9 +1066,15 @@ export function usePodcastSubscriptions({
           lastSummary: summary,
         });
 
-        if (!options?.silent || totalImportedTexts > 0 || downloadedAudioCount > 0) {
+        if (!options?.isBatchRefresh && (!options?.silent || totalImportedTexts > 0 || downloadedAudioCount > 0)) {
           onToastRef.current(`播客更新：${summary}`, 1600);
         }
+
+        return {
+          imported: totalImportedTexts,
+          failed: totalImportedTexts === 0 && totalFailedFeeds === targetIds.length,
+          aborted: signal.aborted,
+        };
       } finally {
         runningRef.current = false;
         abortRef.current = null;
@@ -1020,7 +1087,9 @@ export function usePodcastSubscriptions({
     },
     [
       applyRetentionForPodcast,
+      clearCompletedForPodcast,
       downloadAndBindAudioItem,
+      findFolderForPodcast,
       persistLatestPubDates,
       persistManaged,
       persistPendingTranscripts,
@@ -1033,6 +1102,82 @@ export function usePodcastSubscriptions({
     pendingTargetIdsRef.current = null;
     abortRef.current?.abort();
   }, []);
+
+  const refreshPodcastBatch = useCallback(
+    async (podcastId: string) => {
+      if (runningRef.current) {
+        onToastRef.current('抓取中');
+        return;
+      }
+
+      const podcast = getCuratedPodcastById(podcastId);
+      if (!podcast || !settingsRef.current.subscribedIds.includes(podcastId)) {
+        return;
+      }
+
+      const net = await getDeviceNetworkStatus();
+      if (!net.online) {
+        onToastRef.current('无网络');
+        return;
+      }
+
+      const targetFolder = findFolderForPodcast(podcast.id, podcast.name);
+      const prunedIds: string[] = [];
+
+      if (targetFolder) {
+        const nextManaged: ManagedPodcastEpisodeMap = { ...managedRef.current };
+        let nextSeen = { ...seenGuidsRef.current };
+
+        for (const doc of docsRef.current) {
+          if (doc.deleted || doc.folderId !== targetFolder.id) continue;
+          const rec = nextManaged[doc.id];
+          const isManagedPodDoc = Boolean(rec) || doc.id.startsWith('doc_pod_');
+          if (!isManagedPodDoc) continue;
+          if (isPodcastDocProtectedFromRetention(doc, activeDocIdRef.current)) continue;
+
+          prunedIds.push(doc.id);
+          if (rec) {
+            nextSeen = addSeenPodcastGuid(nextSeen, rec.podcastId || podcastId, rec.episodeGuid);
+            delete nextManaged[doc.id];
+          }
+          await cleanupManagedAudioForDoc(doc.id, rec);
+        }
+
+        if (prunedIds.length > 0) {
+          persistSeenGuids(nextSeen);
+          persistManaged(nextManaged);
+          onTrashDocsRef.current(prunedIds);
+        }
+      }
+
+      setRefreshingPodcastId(podcastId);
+      try {
+        const res = await syncSubscriptions({
+          podcastIds: [podcastId],
+          silent: true,
+          isBatchRefresh: true,
+        });
+
+        const cleared = prunedIds.length;
+        if (res.aborted) {
+          onToastRef.current(cleared > 0 ? `清理 ${cleared} 期，已停止` : '已停止', 1600);
+        } else if (res.failed) {
+          onToastRef.current(cleared > 0 ? `清理 ${cleared} 期，拉取失败` : '拉取失败', 1600);
+        } else if (res.imported > 0 && cleared > 0) {
+          onToastRef.current(`清理 ${cleared} 期，新增 ${res.imported} 期`, 1600);
+        } else if (res.imported > 0) {
+          onToastRef.current(`新增 ${res.imported} 期`, 1600);
+        } else if (cleared > 0) {
+          onToastRef.current(`清理 ${cleared} 期，暂无更多`, 1600);
+        } else {
+          onToastRef.current('暂无', 1600);
+        }
+      } finally {
+        setRefreshingPodcastId((prev) => (prev === podcastId ? null : prev));
+      }
+    },
+    [cleanupManagedAudioForDoc, findFolderForPodcast, persistManaged, persistSeenGuids, syncSubscriptions]
+  );
 
   const togglePodcastSubscription = useCallback(
     (podcastId: string, enabled: boolean) => {
@@ -1265,6 +1410,32 @@ export function usePodcastSubscriptions({
     [persistSettings]
   );
 
+  const updatePodcastShowBatchRefresh = useCallback(
+    (enabled: boolean) => {
+      persistSettings(
+        {
+          ...settingsRef.current,
+          showBatchRefresh: enabled,
+        },
+        true
+      );
+    },
+    [persistSettings]
+  );
+
+  const updatePodcastAutoClearCompleted = useCallback(
+    (enabled: boolean) => {
+      persistSettings(
+        {
+          ...settingsRef.current,
+          autoClearCompleted: enabled,
+        },
+        true
+      );
+    },
+    [persistSettings]
+  );
+
   const reorderPodcasts = useCallback(
     (orderedIds: string[], commit = true) => {
       const nextUpdatedAt = commit
@@ -1380,18 +1551,43 @@ export function usePodcastSubscriptions({
     return counts;
   }, [folders, docs, managedVersion]);
 
+  // Map subscribed podcast folders to podcast IDs when batch-refresh button is enabled
+  const podcastFolderIdToId = useMemo(() => {
+    const map: Record<string, string> = {};
+    if (!settings.showBatchRefresh) return map;
+    const subscribedSet = new Set(settings.subscribedIds);
+    for (const p of CURATED_PODCASTS) {
+      if (!subscribedSet.has(p.id)) continue;
+      const preferredId = `folder_pod_${p.id}`;
+      const folder = folders.find(
+        (f) =>
+          !f.deleted &&
+          (f.id === preferredId || f.name.trim().toLowerCase() === p.name.trim().toLowerCase())
+      );
+      if (folder) {
+        map[folder.id] = p.id;
+      }
+    }
+    return map;
+  }, [folders, settings.subscribedIds, settings.showBatchRefresh]);
+
   return {
     podcastSettings: settings,
     podcastSyncStatus: syncStatus,
     syncedDocCountByPodcast,
+    podcastFolderIdToId,
+    refreshingPodcastId,
     getPodcastUnsubscribeImpact,
     togglePodcastSubscription,
     updatePodcastFetchCount: updateFetchCount,
     updatePodcastMaxRetainCount: updateMaxRetainCount,
     updatePodcastWifiOnlyAudio: updateWifiOnlyAudio,
+    updatePodcastShowBatchRefresh,
+    updatePodcastAutoClearCompleted,
     reorderPodcasts,
     syncPodcastsNow: (options?: { silent?: boolean }) =>
       syncSubscriptions({ silent: options?.silent ?? false }),
+    refreshPodcastBatch,
     cancelPodcastSync: cancelSync,
     applySyncedPodcastSettings,
   };

@@ -29,6 +29,10 @@ export interface RssSubscriptionSettings {
   fetchRangeDaysEn: number; // default 3, 0 = unlimited
   fetchCountZh: number; // default 3, constrained <= maxRetainCountZh (when > 0)
   fetchCountEn: number; // default 3, constrained <= maxRetainCountEn (when > 0)
+  showBatchRefreshZh: boolean; // default true
+  showBatchRefreshEn: boolean; // default true
+  autoClearCompletedZh: boolean; // default true
+  autoClearCompletedEn: boolean; // default true
   autoConvertSimplified: boolean; // default true
   lastAutoCheckAt: number;
   lastAutoCheckDateKey: string;
@@ -63,6 +67,10 @@ export const DEFAULT_RSS_SETTINGS: RssSubscriptionSettings = {
   fetchRangeDaysEn: 3,
   fetchCountZh: 3,
   fetchCountEn: 3,
+  showBatchRefreshZh: true,
+  showBatchRefreshEn: true,
+  autoClearCompletedZh: true,
+  autoClearCompletedEn: true,
   autoConvertSimplified: true,
   lastAutoCheckAt: 0,
   lastAutoCheckDateKey: '',
@@ -284,6 +292,23 @@ export function normalizeRssSettings(
   const fetchCountZh = clampRssFetchCount(raw?.fetchCountZh, maxRetainCountZh, defaultFetchZh);
   const fetchCountEn = clampRssFetchCount(raw?.fetchCountEn, maxRetainCountEn, defaultFetchEn);
 
+  const showBatchRefreshZh =
+    typeof raw?.showBatchRefreshZh === 'boolean'
+      ? raw.showBatchRefreshZh
+      : DEFAULT_RSS_SETTINGS.showBatchRefreshZh;
+  const showBatchRefreshEn =
+    typeof raw?.showBatchRefreshEn === 'boolean'
+      ? raw.showBatchRefreshEn
+      : DEFAULT_RSS_SETTINGS.showBatchRefreshEn;
+  const autoClearCompletedZh =
+    typeof raw?.autoClearCompletedZh === 'boolean'
+      ? raw.autoClearCompletedZh
+      : DEFAULT_RSS_SETTINGS.autoClearCompletedZh;
+  const autoClearCompletedEn =
+    typeof raw?.autoClearCompletedEn === 'boolean'
+      ? raw.autoClearCompletedEn
+      : DEFAULT_RSS_SETTINGS.autoClearCompletedEn;
+
   const autoConvertSimplified =
     typeof raw?.autoConvertSimplified === 'boolean'
       ? raw.autoConvertSimplified
@@ -302,6 +327,10 @@ export function normalizeRssSettings(
     fetchRangeDaysEn !== DEFAULT_RSS_SETTINGS.fetchRangeDaysEn ||
     fetchCountZh !== DEFAULT_RSS_SETTINGS.fetchCountZh ||
     fetchCountEn !== DEFAULT_RSS_SETTINGS.fetchCountEn ||
+    showBatchRefreshZh !== DEFAULT_RSS_SETTINGS.showBatchRefreshZh ||
+    showBatchRefreshEn !== DEFAULT_RSS_SETTINGS.showBatchRefreshEn ||
+    autoClearCompletedZh !== DEFAULT_RSS_SETTINGS.autoClearCompletedZh ||
+    autoClearCompletedEn !== DEFAULT_RSS_SETTINGS.autoClearCompletedEn ||
     autoConvertSimplified !== DEFAULT_RSS_SETTINGS.autoConvertSimplified;
   const fallbackUpdatedAt = hasExistingCustomization
     ? Math.max(1, ...customFeeds.map((c) => c.addedAt || 1))
@@ -318,6 +347,10 @@ export function normalizeRssSettings(
     fetchRangeDaysEn,
     fetchCountZh,
     fetchCountEn,
+    showBatchRefreshZh,
+    showBatchRefreshEn,
+    autoClearCompletedZh,
+    autoClearCompletedEn,
     autoConvertSimplified,
     lastAutoCheckAt:
       typeof raw?.lastAutoCheckAt === 'number' && Number.isFinite(raw.lastAutoCheckAt)
@@ -433,7 +466,6 @@ export function isRssDocProtectedFromRetention(
 ): boolean {
   if (!doc) return true;
   if (activeDocId && doc.id === activeDocId) return true;
-  if (doc.starred) return true;
   if (Array.isArray(doc.notes) && doc.notes.some((n) => !n.deleted)) return true;
   return false;
 }

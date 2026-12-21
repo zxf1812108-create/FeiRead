@@ -81,9 +81,12 @@ interface MinimalTreeViewProps {
   ) => void;
   onSearchOpenChange?: (open: boolean) => void;
   rssFolderIdToFeedId?: Record<string, string>;
+  podcastFolderIdToId?: Record<string, string>;
   folderCategoryById?: Record<string, FolderCategory>;
   refreshingRssFeedId?: string | null;
+  refreshingPodcastId?: string | null;
   onRefreshRssBatch?: (feedId: string) => void;
+  onRefreshPodcastBatch?: (podcastId: string) => void;
 }
 
 export type DragPayload =
@@ -190,9 +193,12 @@ export const MinimalTreeView = forwardRef<MinimalTreeViewHandle, MinimalTreeView
       onMoveDocToPosition,
       onSearchOpenChange,
       rssFolderIdToFeedId,
+      podcastFolderIdToId,
       folderCategoryById,
       refreshingRssFeedId = null,
+      refreshingPodcastId = null,
       onRefreshRssBatch,
+      onRefreshPodcastBatch,
     },
     ref
   ) {
@@ -1374,31 +1380,50 @@ export const MinimalTreeView = forwardRef<MinimalTreeViewHandle, MinimalTreeView
                   </button>
                 )}
 
-                {!isEditingThisFolder &&
-                  rssFolderIdToFeedId?.[folder.id] &&
-                  onRefreshRssBatch && (() => {
-                    const rssFeedId = rssFolderIdToFeedId[folder.id];
-                    const isRefreshingThisRss = refreshingRssFeedId === rssFeedId;
-                    return (
-                      <button
-                        type="button"
-                        disabled={Boolean(refreshingRssFeedId)}
-                        title="清理未保留文章并换一批未读"
-                        onPointerDown={(e) => e.stopPropagation()}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onRefreshRssBatch(rssFeedId);
-                        }}
-                        className="mr-1 px-1.5 h-6 inline-flex items-center gap-1 rounded text-[11.5px] text-[var(--fei-text-muted)] hover:text-[var(--fei-text-primary)] hover:bg-[var(--fei-bg-selected)] active:bg-[var(--fei-bg-selected)] disabled:opacity-45 transition-colors shrink-0 whitespace-nowrap cursor-pointer"
-                      >
-                        <RefreshCw
-                          className={`w-3 h-3 shrink-0 ${isRefreshingThisRss ? 'animate-spin' : ''}`}
-                          strokeWidth={1.75}
-                        />
-                        <span>{isRefreshingThisRss ? '换批中' : '换一批'}</span>
-                      </button>
-                    );
-                  })()}
+                {!isEditingThisFolder && (() => {
+                  const rssFeedId =
+                    onRefreshRssBatch && rssFolderIdToFeedId?.[folder.id]
+                      ? rssFolderIdToFeedId[folder.id]
+                      : null;
+                  const podId =
+                    !rssFeedId && onRefreshPodcastBatch && podcastFolderIdToId?.[folder.id]
+                      ? podcastFolderIdToId[folder.id]
+                      : null;
+                  if (!rssFeedId && !podId) return null;
+                  const isRefreshingThis = rssFeedId
+                    ? refreshingRssFeedId === rssFeedId
+                    : refreshingPodcastId === podId;
+                  const anyRefreshing = Boolean(
+                    rssFeedId ? refreshingRssFeedId : refreshingPodcastId
+                  );
+                  return (
+                    <button
+                      type="button"
+                      disabled={anyRefreshing}
+                      title={
+                        rssFeedId
+                          ? '清理未保留文章并换一批未读'
+                          : '清理未保留播客并换一批未读'
+                      }
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (rssFeedId) {
+                          onRefreshRssBatch?.(rssFeedId);
+                        } else if (podId) {
+                          onRefreshPodcastBatch?.(podId);
+                        }
+                      }}
+                      className="mr-1 px-1.5 h-6 inline-flex items-center gap-1 rounded text-[11.5px] text-[var(--fei-text-muted)] hover:text-[var(--fei-text-primary)] hover:bg-[var(--fei-bg-selected)] active:bg-[var(--fei-bg-selected)] disabled:opacity-45 transition-colors shrink-0 whitespace-nowrap cursor-pointer"
+                    >
+                      <RefreshCw
+                        className={`w-3 h-3 shrink-0 ${isRefreshingThis ? 'animate-spin' : ''}`}
+                        strokeWidth={1.75}
+                      />
+                      <span>{isRefreshingThis ? '换批中' : '换一批'}</span>
+                    </button>
+                  );
+                })()}
 
                 <span
                   className={`mr-1.5 min-w-[16px] text-center text-[12px] text-[var(--fei-text-muted)] group-hover:hidden shrink-0 ${
