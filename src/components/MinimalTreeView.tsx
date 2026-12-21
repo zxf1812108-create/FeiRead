@@ -926,6 +926,12 @@ export const MinimalTreeView = forwardRef<MinimalTreeViewHandle, MinimalTreeView
     const isDropAfter = docDrop?.docId === doc.id && docDrop.position === 'after';
     const isEditingThisDoc = editingItem?.kind === 'doc' && editingItem.id === doc.id;
     const hasAttachedAudio = Boolean(boundAudioDocIds?.has(doc.id));
+    const docFolderCategory = folderId
+      ? (folderCategoryById?.[folderId] ??
+        folders.find((f) => f.id === folderId)?.category ??
+        'manual')
+      : 'manual';
+    const isDimmedCompleted = Boolean(doc.completedAt) && docFolderCategory !== 'manual';
 
     return (
       <div
@@ -1040,7 +1046,7 @@ export const MinimalTreeView = forwardRef<MinimalTreeViewHandle, MinimalTreeView
               onSelectTarget({ kind: 'doc', id: doc.id });
             }}
             className={`flex-1 min-w-0 flex items-center gap-1.5 text-left text-[15px] leading-snug py-2.5 ${
-              (doc.syncStatus === 'remote-only' && !doc.content) || Boolean(doc.completedAt)
+              (doc.syncStatus === 'remote-only' && !doc.content) || isDimmedCompleted
                 ? 'text-[var(--fei-text-muted)]'
                 : 'text-[var(--fei-text-primary)]'
             }`}
