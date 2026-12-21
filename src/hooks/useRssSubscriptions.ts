@@ -14,10 +14,12 @@ import {
 } from '../utils/rssCatalog';
 import {
   addSeenRssGuid,
+  clampRssFetchCount,
   clampRssFetchRangeDays,
   CustomRssFeed,
   getAllRssFeeds,
   getRssFeedById,
+  getRssFetchCount,
   getRssFetchRangeDays,
   getRssMaxRetainCount,
   isRssDocProtectedFromRetention,
@@ -27,8 +29,6 @@ import {
   ManagedRssArticleMap,
   ManagedRssArticleRecord,
   normalizeRssSettings,
-  RSS_EMPTY_FOLDER_FALLBACK_COUNT,
-  RSS_MAX_FETCH_PER_SYNC,
   RssSubscriptionSettings,
   saveManagedRssArticles,
   saveRssSubscriptionSettings,
@@ -407,10 +407,13 @@ export function useRssSubscriptions({
       }
 
       if (runningRef.current) {
-        if (!pendingTargetIdsRef.current) {
-          pendingTargetIdsRef.current = new Set<string>();
+        // Never queue duplicate silent auto-syncs while a sync is already in flight
+        if (!options?.silent) {
+          if (!pendingTargetIdsRef.current) {
+            pendingTargetIdsRef.current = new Set<string>();
+          }
+          for (const id of targetIds) pendingTargetIdsRef.current.add(id);
         }
-        for (const id of targetIds) pendingTargetIdsRef.current.add(id);
         return { imported: 0, failed: false, aborted: false };
       }
 
@@ -428,6 +431,7 @@ export function useRssSubscriptions({
       const signal = controller.signal;
 
       const syncStartedAt = Date.now();
+      const syncedFeedIdsInRun = new Set<string>();
       let totalImported = 0;
       let totalPruned = 0;
       let totalFailedFeeds = 0;
@@ -447,6 +451,7 @@ export function useRssSubscriptions({
           if (!settingsRef.current.subscribedIds.includes(feedId)) continue;
           const feed = getRssFeedById(feedId, settingsRef.current.customFeeds);
           if (!feed) continue;
+          syncedFeedIdsInRun.add(feedId);
 
           setSyncStatus((prev) => ({
             ...prev,
@@ -467,11 +472,8 @@ export function useRssSubscriptions({
 
           const seenSet = new Set(seenGuidsRef.current[feedId] || []);
           const existingFolder = findFolderForFeed(feed.id, feed.name);
-          const activeDocCountInFolder = existingFolder
-            ? docsRef.current.filter((d) => !d.deleted && d.folderId === existingFolder.id).length
-            : 0;
 
-          // Filter entries by per-language configured date range (0 = unlimited)
+          // Filter entries strictly by per-language configured date range (0 = unlimited)
           const feedRangeDays = getRssFetchRangeDays(settingsRef.current, feed.lang);
           const rangeCutoffMs = getStartOfDaysAgoMs(feedRangeDays, syncStartedAt);
           const unseenEntries = listRes.entries.filter((e) => !seenSet.has(e.guid));
@@ -480,22 +482,11 @@ export function useRssSubscriptions({
               ? unseenEntries
               : unseenEntries.filter((e) => e.pubDateMs >= rangeCutoffMs);
 
-          let candidates: RssFeedEntry[] = [];
-          let targetLimit = RSS_MAX_FETCH_PER_SYNC;
-
-          if (inWindowCandidates.length > 0) {
-            candidates = inWindowCandidates;
-            targetLimit = RSS_MAX_FETCH_PER_SYNC;
-          } else if (
-            (options?.isBatchRefresh || activeDocCountInFolder === 0) &&
-            unseenEntries.length > 0
-          ) {
-            // Fallback for first subscription or explicit batch refresh ("换一批")
-            candidates = unseenEntries;
-            targetLimit = RSS_EMPTY_FOLDER_FALLBACK_COUNT;
-          }
-
+          const feedFetchCount = getRssFetchCount(settingsRef.current, feed.lang);
           const feedMaxRetain = getRssMaxRetainCount(settingsRef.current, feed.lang);
+          const candidates: RssFeedEntry[] = inWindowCandidates;
+          let targetLimit = feedFetchCount;
+
           if (feedMaxRetain > 0) {
             targetLimit = Math.min(targetLimit, feedMaxRetain);
           }
@@ -541,10 +532,8 @@ export function useRssSubscriptions({
             // Double-check actual article pubDateMs for sites whose listing page lacked precise timestamps
             if (
               feedRangeDays > 0 &&
-              inWindowCandidates.length > 0 &&
               extracted.pubDateMs > 0 &&
-              extracted.pubDateMs < rangeCutoffMs &&
-              activeDocCountInFolder > 0
+              extracted.pubDateMs < rangeCutoffMs
             ) {
               continue;
             }
@@ -600,6 +589,15 @@ export function useRssSubscriptions({
             newlyImportedDocIds.add(docId);
             importedForFeed += 1;
             totalImported += 1;
+
+            if (feedMaxRetain > 0) {
+              totalPruned += applyRetentionForFeed(
+                feedId,
+                feedMaxRetain,
+                newlyImportedDocIds,
+                folderNode
+              );
+            }
           }
 
           if (!signal.aborted && settingsRef.current.subscribedIds.includes(feedId)) {
@@ -664,7 +662,10 @@ export function useRssSubscriptions({
         const pending = pendingTargetIdsRef.current;
         pendingTargetIdsRef.current = null;
         if (pending && pending.size > 0 && !signal.aborted) {
-          void syncRssFeeds({ feedIds: Array.from(pending), silent: true });
+          const remaining = Array.from(pending).filter((id) => !syncedFeedIdsInRun.has(id));
+          if (remaining.length > 0) {
+            void syncRssFeeds({ feedIds: remaining, silent: true });
+          }
         }
       }
     },
@@ -902,12 +903,19 @@ export function useRssSubscriptions({
       const cur = settingsRef.current;
       const safeRetain =
         nextMaxRetain <= 0 ? 0 : Math.max(3, Math.min(100, Math.round(nextMaxRetain)));
+      const curFetchCount = getRssFetchCount(cur, lang);
+      const clampedFetchCount =
+        safeRetain > 0 ? Math.min(curFetchCount, safeRetain) : curFetchCount;
       persistSettings(
         {
           ...cur,
           ...(lang === 'en'
-            ? { maxRetainCountEn: safeRetain }
-            : { maxRetainCount: safeRetain, maxRetainCountZh: safeRetain }),
+            ? { maxRetainCountEn: safeRetain, fetchCountEn: clampedFetchCount }
+            : {
+                maxRetainCount: safeRetain,
+                maxRetainCountZh: safeRetain,
+                fetchCountZh: clampedFetchCount,
+              }),
         },
         true
       );
@@ -924,6 +932,26 @@ export function useRssSubscriptions({
       }
     },
     [applyRetentionForFeed, persistSettings]
+  );
+
+  const updateRssFetchCount = useCallback(
+    (lang: RssFeedLang, nextFetchCount: number) => {
+      const cur = settingsRef.current;
+      const maxRetain = getRssMaxRetainCount(cur, lang);
+      const safeFetchCount = clampRssFetchCount(
+        nextFetchCount,
+        maxRetain,
+        getRssFetchCount(cur, lang)
+      );
+      persistSettings(
+        {
+          ...cur,
+          ...(lang === 'en' ? { fetchCountEn: safeFetchCount } : { fetchCountZh: safeFetchCount }),
+        },
+        true
+      );
+    },
+    [persistSettings]
   );
 
   const updateRssFetchRangeDays = useCallback(
@@ -973,6 +1001,7 @@ export function useRssSubscriptions({
 
   // Automatic daily + 6-hour foreground check
   const checkAndTriggerAutoSync = useCallback(() => {
+    if (runningRef.current) return;
     const cur = settingsRef.current;
     if (cur.subscribedIds.length === 0) return;
     const now = Date.now();
@@ -1104,6 +1133,7 @@ export function useRssSubscriptions({
     addCustomRssFeed,
     removeCustomRssFeed,
     updateRssMaxRetainCount,
+    updateRssFetchCount,
     updateRssFetchRangeDays,
     updateRssAutoConvertSimplified,
     reorderRssFeeds,

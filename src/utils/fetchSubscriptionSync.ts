@@ -22,6 +22,8 @@ export function normalizeSyncedRssSubscriptions(
     maxRetainCountEn: raw.maxRetainCountEn,
     fetchRangeDaysZh: raw.fetchRangeDaysZh,
     fetchRangeDaysEn: raw.fetchRangeDaysEn,
+    fetchCountZh: raw.fetchCountZh,
+    fetchCountEn: raw.fetchCountEn,
     autoConvertSimplified: raw.autoConvertSimplified,
     updatedAt: raw.updatedAt,
   });
@@ -34,6 +36,8 @@ export function normalizeSyncedRssSubscriptions(
     maxRetainCountEn: normalized.maxRetainCountEn,
     fetchRangeDaysZh: normalized.fetchRangeDaysZh,
     fetchRangeDaysEn: normalized.fetchRangeDaysEn,
+    fetchCountZh: normalized.fetchCountZh,
+    fetchCountEn: normalized.fetchCountEn,
     autoConvertSimplified: normalized.autoConvertSimplified,
     updatedAt: normalized.updatedAt,
   };
@@ -140,6 +144,8 @@ export function fetchSubscriptionsFingerprint(subs?: SyncedFetchSubscriptions): 
           rss.maxRetainCountEn ?? rss.maxRetainCount,
           rss.fetchRangeDaysZh ?? 3,
           rss.fetchRangeDaysEn ?? 3,
+          rss.fetchCountZh ?? 3,
+          rss.fetchCountEn ?? 3,
           rss.autoConvertSimplified ? 1 : 0,
           rss.customFeeds
             .map((c) => `${c.id}:${c.lang}:${c.name}:${c.feedUrl}:${c.addedAt}`)

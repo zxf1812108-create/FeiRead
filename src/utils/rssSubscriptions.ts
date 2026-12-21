@@ -1,8 +1,9 @@
 import { ArticleDoc } from '../types';
 import { CURATED_RSS_FEEDS, RssFeedLang, RssFeedSource } from './rssCatalog';
 
-export const RSS_MAX_FETCH_PER_SYNC = 10; // Yesterday + Today, capped at 10 per feed per sync
+export const RSS_MAX_FETCH_PER_SYNC = 10; // Default per-sync fetch cap when retain >= 10 or unlimited
 export const RSS_EMPTY_FOLDER_FALLBACK_COUNT = 3; // Fallback when first subscribing to low-frequency feeds
+export const RSS_MAX_FETCH_OPTIONS = [1, 3, 5, 10] as const;
 export const RSS_MAX_RETAIN_OPTIONS = [3, 6, 10, 20, 0] as const; // 0 = 不限
 export const RSS_FETCH_RANGE_DAYS_OPTIONS = [3, 7, 30, 0] as const; // 0 = 不限
 
@@ -26,6 +27,8 @@ export interface RssSubscriptionSettings {
   maxRetainCountEn: number; // default 3, 0 = unlimited
   fetchRangeDaysZh: number; // default 3, 0 = unlimited
   fetchRangeDaysEn: number; // default 3, 0 = unlimited
+  fetchCountZh: number; // default 3, constrained <= maxRetainCountZh (when > 0)
+  fetchCountEn: number; // default 3, constrained <= maxRetainCountEn (when > 0)
   autoConvertSimplified: boolean; // default true
   lastAutoCheckAt: number;
   lastAutoCheckDateKey: string;
@@ -58,6 +61,8 @@ export const DEFAULT_RSS_SETTINGS: RssSubscriptionSettings = {
   maxRetainCountEn: 3,
   fetchRangeDaysZh: 3,
   fetchRangeDaysEn: 3,
+  fetchCountZh: 3,
+  fetchCountEn: 3,
   autoConvertSimplified: true,
   lastAutoCheckAt: 0,
   lastAutoCheckDateKey: '',
@@ -202,6 +207,31 @@ export function getRssFetchRangeDays(
   return clampRssFetchRangeDays(raw, DEFAULT_RSS_SETTINGS.fetchRangeDaysZh);
 }
 
+export function clampRssFetchCount(
+  rawValue: unknown,
+  maxRetainCount: number,
+  fallback: number
+): number {
+  const rounded =
+    typeof rawValue === 'number' && Number.isFinite(rawValue) ? Math.round(rawValue) : fallback;
+  const bounded = Math.max(1, Math.min(10, rounded));
+  return maxRetainCount > 0 ? Math.min(bounded, maxRetainCount) : bounded;
+}
+
+export function getRssFetchCount(
+  settings: Pick<
+    RssSubscriptionSettings,
+    'maxRetainCount' | 'maxRetainCountZh' | 'maxRetainCountEn' | 'fetchCountZh' | 'fetchCountEn'
+  >,
+  lang: RssFeedLang
+): number {
+  const maxRetain = getRssMaxRetainCount(settings, lang);
+  const fallback =
+    maxRetain > 0 ? Math.min(RSS_MAX_FETCH_PER_SYNC, maxRetain) : RSS_MAX_FETCH_PER_SYNC;
+  const raw = lang === 'en' ? settings.fetchCountEn : settings.fetchCountZh;
+  return clampRssFetchCount(raw, maxRetain, fallback);
+}
+
 export function normalizeRssSettings(
   raw: Partial<RssSubscriptionSettings> | null | undefined
 ): RssSubscriptionSettings {
@@ -243,6 +273,17 @@ export function normalizeRssSettings(
     DEFAULT_RSS_SETTINGS.fetchRangeDaysEn
   );
 
+  const defaultFetchZh =
+    maxRetainCountZh > 0
+      ? Math.min(RSS_MAX_FETCH_PER_SYNC, maxRetainCountZh)
+      : RSS_MAX_FETCH_PER_SYNC;
+  const defaultFetchEn =
+    maxRetainCountEn > 0
+      ? Math.min(RSS_MAX_FETCH_PER_SYNC, maxRetainCountEn)
+      : RSS_MAX_FETCH_PER_SYNC;
+  const fetchCountZh = clampRssFetchCount(raw?.fetchCountZh, maxRetainCountZh, defaultFetchZh);
+  const fetchCountEn = clampRssFetchCount(raw?.fetchCountEn, maxRetainCountEn, defaultFetchEn);
+
   const autoConvertSimplified =
     typeof raw?.autoConvertSimplified === 'boolean'
       ? raw.autoConvertSimplified
@@ -259,6 +300,8 @@ export function normalizeRssSettings(
     maxRetainCountEn !== DEFAULT_RSS_SETTINGS.maxRetainCountEn ||
     fetchRangeDaysZh !== DEFAULT_RSS_SETTINGS.fetchRangeDaysZh ||
     fetchRangeDaysEn !== DEFAULT_RSS_SETTINGS.fetchRangeDaysEn ||
+    fetchCountZh !== DEFAULT_RSS_SETTINGS.fetchCountZh ||
+    fetchCountEn !== DEFAULT_RSS_SETTINGS.fetchCountEn ||
     autoConvertSimplified !== DEFAULT_RSS_SETTINGS.autoConvertSimplified;
   const fallbackUpdatedAt = hasExistingCustomization
     ? Math.max(1, ...customFeeds.map((c) => c.addedAt || 1))
@@ -273,6 +316,8 @@ export function normalizeRssSettings(
     maxRetainCountEn,
     fetchRangeDaysZh,
     fetchRangeDaysEn,
+    fetchCountZh,
+    fetchCountEn,
     autoConvertSimplified,
     lastAutoCheckAt:
       typeof raw?.lastAutoCheckAt === 'number' && Number.isFinite(raw.lastAutoCheckAt)

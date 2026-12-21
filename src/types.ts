@@ -160,6 +160,8 @@ export interface SyncedRssSubscriptions {
   maxRetainCountEn?: number;
   fetchRangeDaysZh?: number;
   fetchRangeDaysEn?: number;
+  fetchCountZh?: number;
+  fetchCountEn?: number;
   autoConvertSimplified: boolean;
   updatedAt: number;
 }

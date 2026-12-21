@@ -3205,6 +3205,7 @@ export default function App() {
     addCustomRssFeed,
     removeCustomRssFeed,
     updateRssMaxRetainCount,
+    updateRssFetchCount,
     updateRssFetchRangeDays,
     updateRssAutoConvertSimplified,
     reorderRssFeeds,
@@ -7259,6 +7260,7 @@ export default function App() {
           onAddCustomRss={addCustomRssFeed}
           onRemoveCustomRss={removeCustomRssFeed}
           onChangeRssMaxRetainCount={updateRssMaxRetainCount}
+          onChangeRssFetchCount={updateRssFetchCount}
           onChangeRssFetchRangeDays={updateRssFetchRangeDays}
           onChangeRssAutoConvertSimplified={updateRssAutoConvertSimplified}
           onReorderRssFeeds={reorderRssFeeds}

@@ -72,7 +72,7 @@ import { RssFeedLang, RssFeedSource } from '../utils/rssCatalog';
 import {
   getOrderedRssFeeds,
   RSS_FETCH_RANGE_DAYS_OPTIONS,
-  RSS_MAX_FETCH_PER_SYNC,
+  RSS_MAX_FETCH_OPTIONS,
   RSS_MAX_RETAIN_OPTIONS,
   RssSubscriptionSettings,
 } from '../utils/rssSubscriptions';
@@ -198,6 +198,7 @@ interface SyncModalProps {
   ) => Promise<{ ok: boolean; error?: string }>;
   onRemoveCustomRss: (feedId: string) => void;
   onChangeRssMaxRetainCount: (lang: RssFeedLang, count: number) => void;
+  onChangeRssFetchCount: (lang: RssFeedLang, count: number) => void;
   onChangeRssFetchRangeDays: (lang: RssFeedLang, days: number) => void;
   onChangeRssAutoConvertSimplified: (enabled: boolean) => void;
   onReorderRssFeeds: (orderedIds: string[], commit?: boolean) => void;
@@ -281,6 +282,7 @@ export const SyncModal: React.FC<SyncModalProps> = ({
   onAddCustomRss,
   onRemoveCustomRss,
   onChangeRssMaxRetainCount,
+  onChangeRssFetchCount,
   onChangeRssFetchRangeDays,
   onChangeRssAutoConvertSimplified,
   onReorderRssFeeds,
@@ -2006,7 +2008,7 @@ export const SyncModal: React.FC<SyncModalProps> = ({
                 <>
                   <section className="space-y-2">
                     <div className="rounded-xl bg-[var(--fei-bg-subtle)] border border-[var(--fei-border)] divide-y divide-[var(--fei-border)] overflow-hidden">
-                      {/* 抓取范围 */}
+                      {/* 抓取范围 & 每次最多抓取 */}
                       {(() => {
                         const activeMaxRetain =
                           activeRssLang === 'en'
@@ -2016,10 +2018,10 @@ export const SyncModal: React.FC<SyncModalProps> = ({
                           activeRssLang === 'en'
                             ? rssSettings.fetchRangeDaysEn
                             : rssSettings.fetchRangeDaysZh;
-                        const effectiveFetchCap =
-                          activeMaxRetain > 0
-                            ? Math.min(RSS_MAX_FETCH_PER_SYNC, activeMaxRetain)
-                            : RSS_MAX_FETCH_PER_SYNC;
+                        const activeFetchCount =
+                          activeRssLang === 'en'
+                            ? rssSettings.fetchCountEn
+                            : rssSettings.fetchCountZh;
                         const formatRangeLabel = (days: number) => {
                           if (days === 0) return '不限';
                           if (days === 7) return '近一周';
@@ -2027,39 +2029,71 @@ export const SyncModal: React.FC<SyncModalProps> = ({
                           return `近 ${days} 天`;
                         };
                         return (
-                          <div className="px-3.5 py-2.5 space-y-1.5">
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="text-[13px] font-medium text-[var(--fei-text-primary)] shrink-0">
-                                抓取范围
-                              </span>
-                              <div className="inline-flex items-center rounded-lg border border-[var(--fei-border)] bg-[var(--fei-bg)] p-0.5 gap-0.5">
-                                {RSS_FETCH_RANGE_DAYS_OPTIONS.map((days) => {
-                                  const active = activeFetchRangeDays === days;
-                                  return (
-                                    <button
-                                      key={days}
-                                      type="button"
-                                      onClick={() => onChangeRssFetchRangeDays(activeRssLang, days)}
-                                      className={`px-2 py-1 rounded-md text-[11.5px] transition-colors cursor-pointer ${
-                                        active
-                                          ? 'bg-[var(--fei-text-primary)] text-[var(--fei-bg)] font-medium'
-                                          : 'text-[var(--fei-text-secondary)] hover:text-[var(--fei-text-primary)]'
-                                      }`}
-                                    >
-                                      {formatRangeLabel(days)}
-                                    </button>
-                                  );
-                                })}
+                          <>
+                            <div className="px-3.5 py-2.5 space-y-1.5">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[13px] font-medium text-[var(--fei-text-primary)] shrink-0">
+                                  抓取范围
+                                </span>
+                                <div className="inline-flex items-center rounded-lg border border-[var(--fei-border)] bg-[var(--fei-bg)] p-0.5 gap-0.5">
+                                  {RSS_FETCH_RANGE_DAYS_OPTIONS.map((days) => {
+                                    const active = activeFetchRangeDays === days;
+                                    return (
+                                      <button
+                                        key={days}
+                                        type="button"
+                                        onClick={() =>
+                                          onChangeRssFetchRangeDays(activeRssLang, days)
+                                        }
+                                        className={`px-2 py-1 rounded-md text-[11.5px] transition-colors cursor-pointer ${
+                                          active
+                                            ? 'bg-[var(--fei-text-primary)] text-[var(--fei-bg)] font-medium'
+                                            : 'text-[var(--fei-text-secondary)] hover:text-[var(--fei-text-primary)]'
+                                        }`}
+                                      >
+                                        {formatRangeLabel(days)}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
                               </div>
                             </div>
-                            <p className="text-[11px] leading-relaxed text-[var(--fei-text-muted)]">
-                              单源每次最多抓取 {effectiveFetchCap} 篇
-                              {activeFetchRangeDays > 0
-                                ? '；首次订阅低频源若范围内暂无更新，自动兜底抓取最新 3 篇'
-                                : ''}
-                              。
-                            </p>
-                          </div>
+
+                            {/* 每次最多抓取 */}
+                            <div className="px-3.5 py-2.5 space-y-1.5">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[13px] font-medium text-[var(--fei-text-primary)] shrink-0">
+                                  每次最多抓取
+                                </span>
+                                <div className="inline-flex items-center rounded-lg border border-[var(--fei-border)] bg-[var(--fei-bg)] p-0.5 gap-0.5">
+                                  {RSS_MAX_FETCH_OPTIONS.map((cnt) => {
+                                    const active = activeFetchCount === cnt;
+                                    const disabled = activeMaxRetain > 0 && cnt > activeMaxRetain;
+                                    return (
+                                      <button
+                                        key={cnt}
+                                        type="button"
+                                        disabled={disabled}
+                                        onClick={() => onChangeRssFetchCount(activeRssLang, cnt)}
+                                        className={`px-2 py-1 rounded-md text-[11.5px] transition-colors ${
+                                          disabled
+                                            ? 'opacity-35 cursor-not-allowed text-[var(--fei-text-muted)]'
+                                            : active
+                                              ? 'bg-[var(--fei-text-primary)] text-[var(--fei-bg)] font-medium cursor-pointer'
+                                              : 'text-[var(--fei-text-secondary)] hover:text-[var(--fei-text-primary)] cursor-pointer'
+                                        }`}
+                                      >
+                                        {cnt} 篇
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                              <p className="text-[11px] leading-relaxed text-[var(--fei-text-muted)]">
+                                单源单次抓取上限，不超过「最多保留篇数」。
+                              </p>
+                            </div>
+                          </>
                         );
                       })()}
 
