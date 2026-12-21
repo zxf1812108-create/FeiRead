@@ -51,6 +51,7 @@ import { sha256Hex } from '../utils/textParser';
 
 const AUTO_CHECK_COOLDOWN_MS = 6 * 60 * 60 * 1000; // 6 hours (or immediately on a new local calendar day)
 const STARTUP_CHECK_DELAY_MS = 2800;
+const TRASH_AUDIO_MAX_AGE_MS = 3 * 24 * 60 * 60 * 1000; // Auto-clean managed podcast audio in Trash after 3 days
 
 export interface PodcastSyncStatus {
   syncing: boolean;
@@ -176,6 +177,7 @@ export function usePodcastSubscriptions({
   const runningRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
   const pendingTargetIdsRef = useRef<Set<string> | null>(null);
+  const inFlightAudioCleanupRef = useRef<Set<string>>(new Set());
 
   const persistSettings = useCallback((next: PodcastSubscriptionSettings, markDirty = false) => {
     const stamped: PodcastSubscriptionSettings = markDirty
@@ -229,21 +231,27 @@ export function usePodcastSubscriptions({
   }, []);
 
   const cleanupManagedAudioForDoc = useCallback(async (docId: string, rec?: ManagedPodcastEpisodeRecord) => {
-    const existingBinding = await getDocAudioBinding(docId);
-    const shouldDeleteFile = Boolean(existingBinding?.managedByApp || rec?.audioDownloaded);
-    if (shouldDeleteFile) {
-      const uriToDelete = existingBinding?.uri || rec?.audioUri;
-      if (uriToDelete && isNativeAudioAvailable()) {
-        await deleteNativeAudioFile(uriToDelete);
+    if (inFlightAudioCleanupRef.current.has(docId)) return;
+    inFlightAudioCleanupRef.current.add(docId);
+    try {
+      const existingBinding = await getDocAudioBinding(docId);
+      const shouldDeleteFile = Boolean(existingBinding?.managedByApp || rec?.audioDownloaded);
+      if (shouldDeleteFile) {
+        const uriToDelete = existingBinding?.uri || rec?.audioUri;
+        if (uriToDelete && isNativeAudioAvailable()) {
+          await deleteNativeAudioFile(uriToDelete);
+        }
+        if (existingBinding?.sourceType === 'web-idb' || rec?.audioSourceType === 'web-idb') {
+          await deleteWebAudioBlobsForDoc(docId);
+        }
       }
-      if (existingBinding?.sourceType === 'web-idb' || rec?.audioSourceType === 'web-idb') {
-        await deleteWebAudioBlobsForDoc(docId);
+      if (existingBinding) {
+        await deleteDocAudioBinding(docId);
       }
+      onAudioBindingChangedRef.current?.(docId);
+    } finally {
+      inFlightAudioCleanupRef.current.delete(docId);
     }
-    if (existingBinding) {
-      await deleteDocAudioBinding(docId);
-    }
-    onAudioBindingChangedRef.current?.(docId);
   }, []);
 
   const findFolderForPodcast = useCallback(
@@ -326,24 +334,25 @@ export function usePodcastSubscriptions({
       }
       if (toClear.length === 0) return clearedIds;
 
-      const nextManaged: ManagedPodcastEpisodeMap = { ...managedRef.current };
-      let nextSeen = { ...seenGuidsRef.current };
+      const nextSeenBase = { ...seenGuidsRef.current };
+      let nextSeen = nextSeenBase;
+      let seenChanged = false;
       const trashedList: string[] = [];
       for (const { docId, rec } of toClear) {
         clearedIds.add(docId);
         trashedList.push(docId);
         if (rec) {
           nextSeen = addSeenPodcastGuid(nextSeen, podcastId, rec.episodeGuid);
-          delete nextManaged[docId];
+          seenChanged = true;
         }
-        await cleanupManagedAudioForDoc(docId, rec);
       }
-      persistSeenGuids(nextSeen);
-      persistManaged(nextManaged);
+      if (seenChanged) {
+        persistSeenGuids(nextSeen);
+      }
       onTrashDocsRef.current(trashedList);
       return clearedIds;
     },
-    [cleanupManagedAudioForDoc, findFolderForPodcast, persistManaged, persistSeenGuids]
+    [findFolderForPodcast, persistSeenGuids]
   );
 
   /**
@@ -423,24 +432,24 @@ export function usePodcastSubscriptions({
       if (toPrune.length === 0) return 0;
 
       const prunedIds: string[] = [];
-      const nextManaged: ManagedPodcastEpisodeMap = { ...managedRef.current };
       let nextSeen = { ...seenGuidsRef.current };
+      let seenChanged = false;
 
       for (const { docId, rec } of toPrune) {
         prunedIds.push(docId);
         if (rec) {
           nextSeen = addSeenPodcastGuid(nextSeen, podcastId, rec.episodeGuid);
-          delete nextManaged[docId];
+          seenChanged = true;
         }
-        await cleanupManagedAudioForDoc(docId, rec);
       }
 
-      persistSeenGuids(nextSeen);
-      persistManaged(nextManaged);
+      if (seenChanged) {
+        persistSeenGuids(nextSeen);
+      }
       onTrashDocsRef.current(prunedIds);
       return prunedIds.length;
     },
-    [cleanupManagedAudioForDoc, findFolderForPodcast, persistManaged, persistSeenGuids]
+    [findFolderForPodcast, persistSeenGuids]
   );
 
   const downloadAndBindAudioItem = useCallback(
@@ -804,6 +813,20 @@ export function usePodcastSubscriptions({
               continue;
             }
 
+            // Prevent duplicate doc + duplicate audio download if the same episode is already in Trash (e.g. quick unsubscribe + resubscribe)
+            const hasTrashedCopy = docsRef.current.some((d) => {
+              if (!d.deleted) return false;
+              const rec = managedRef.current[d.id];
+              return Boolean(rec && rec.podcastId === podcastId && rec.episodeGuid === ep.guid);
+            });
+            if (hasTrashedCopy) {
+              const nextSeen = addSeenPodcastGuid(seenGuidsRef.current, podcastId, ep.guid);
+              persistSeenGuids(nextSeen);
+              seenSet.add(ep.guid);
+              remainingPendingGuids.delete(ep.guid);
+              continue;
+            }
+
             // Skip short promo trailers right away and mark seen to avoid repeated useless fetches
             if (isPromoTrailerEpisode(ep)) {
               const nextSeen = addSeenPodcastGuid(seenGuidsRef.current, podcastId, ep.guid);
@@ -1160,12 +1183,12 @@ export function usePodcastSubscriptions({
       let protectedCount = 0;
 
       if (targetFolder) {
-        const nextManaged: ManagedPodcastEpisodeMap = { ...managedRef.current };
         let nextSeen = { ...seenGuidsRef.current };
+        let seenChanged = false;
 
         for (const doc of docsRef.current) {
           if (doc.deleted || doc.folderId !== targetFolder.id) continue;
-          const rec = nextManaged[doc.id];
+          const rec = managedRef.current[doc.id];
           const isManagedPodDoc = Boolean(rec) || doc.id.startsWith('doc_pod_');
           if (!isManagedPodDoc) continue;
           if (isPodcastDocProtectedFromRetention(doc, activeDocIdRef.current)) {
@@ -1176,9 +1199,8 @@ export function usePodcastSubscriptions({
           prunedIds.push(doc.id);
           if (rec) {
             nextSeen = addSeenPodcastGuid(nextSeen, rec.podcastId || podcastId, rec.episodeGuid);
-            delete nextManaged[doc.id];
+            seenChanged = true;
           }
-          await cleanupManagedAudioForDoc(doc.id, rec);
         }
 
         if (prunedIds.length === 0 && maxRetain > 0 && protectedCount >= maxRetain) {
@@ -1187,8 +1209,9 @@ export function usePodcastSubscriptions({
         }
 
         if (prunedIds.length > 0) {
-          persistSeenGuids(nextSeen);
-          persistManaged(nextManaged);
+          if (seenChanged) {
+            persistSeenGuids(nextSeen);
+          }
           onTrashDocsRef.current(prunedIds);
         }
       }
@@ -1219,7 +1242,7 @@ export function usePodcastSubscriptions({
         setRefreshingPodcastId((prev) => (prev === podcastId ? null : prev));
       }
     },
-    [cleanupManagedAudioForDoc, findFolderForPodcast, persistManaged, persistSeenGuids, syncSubscriptions]
+    [findFolderForPodcast, persistSeenGuids, syncSubscriptions]
   );
 
   const completeAndSyncPodcastDoc = useCallback(
@@ -1255,25 +1278,17 @@ export function usePodcastSubscriptions({
           rec.podcastId || podcastId,
           rec.episodeGuid
         );
-        const nextManaged = { ...managedRef.current };
-        delete nextManaged[docId];
         persistSeenGuids(nextSeen);
-        persistManaged(nextManaged);
       }
 
       onTrashDocsRef.current([docId]);
 
-      const shouldSync = !runningRef.current;
-
-      void (async () => {
-        await cleanupManagedAudioForDoc(docId, rec);
-        if (shouldSync) {
-          void syncSubscriptions({ podcastIds: [podcastId], silent: true });
-        }
-      })();
+      if (!runningRef.current) {
+        void syncSubscriptions({ podcastIds: [podcastId], silent: true });
+      }
       return true;
     },
-    [cleanupManagedAudioForDoc, findFolderForPodcast, persistManaged, persistSeenGuids, syncSubscriptions]
+    [findFolderForPodcast, persistSeenGuids, syncSubscriptions]
   );
 
   const togglePodcastSubscription = useCallback(
@@ -1339,8 +1354,8 @@ export function usePodcastSubscriptions({
 
         const nextManaged: ManagedPodcastEpisodeMap = { ...managedRef.current };
         const keptGuids: string[] = [];
-        const audioCleanupTargets: Array<{ docId: string; rec?: ManagedPodcastEpisodeRecord }> = [];
         const removableIds: string[] = [];
+        const existingDocIds = new Set(docsRef.current.map((d) => d.id));
 
         if (targetFolder) {
           const { removable, kept } = classifyPodcastFolderDocsForUnsubscribe(
@@ -1357,22 +1372,12 @@ export function usePodcastSubscriptions({
 
           for (const doc of removable) {
             removableIds.push(doc.id);
-            const rec = nextManaged[doc.id];
-            audioCleanupTargets.push({ docId: doc.id, rec });
-            delete nextManaged[doc.id];
           }
         }
 
-        // Remove any stale managed entries for this podcast whose docs are not kept
-        const keptDocIds = new Set(
-          targetFolder
-            ? classifyPodcastFolderDocsForUnsubscribe(podcast.id, targetFolder.id).kept.map(
-                (d) => d.id
-              )
-            : []
-        );
+        // Remove stale managed entries only for docs that are permanently gone (not in Trash)
         for (const [docId, rec] of Object.entries(nextManaged)) {
-          if (rec.podcastId === podcastId && !keptDocIds.has(docId)) {
+          if (rec.podcastId === podcastId && !existingDocIds.has(docId)) {
             delete nextManaged[docId];
           }
         }
@@ -1411,14 +1416,6 @@ export function usePodcastSubscriptions({
           }
         }
 
-        if (audioCleanupTargets.length > 0) {
-          void (async () => {
-            for (const item of audioCleanupTargets) {
-              await cleanupManagedAudioForDoc(item.docId, item.rec);
-            }
-          })();
-        }
-
         if (keptCount > 0 && removedCount > 0) {
           onToastRef.current(`已退订，清理 ${removedCount} 期，留 ${keptCount} 期`, 1600);
         } else if (keptCount > 0) {
@@ -1432,7 +1429,6 @@ export function usePodcastSubscriptions({
     },
     [
       classifyPodcastFolderDocsForUnsubscribe,
-      cleanupManagedAudioForDoc,
       findFolderForPodcast,
       persistLatestPubDates,
       persistManaged,
@@ -1575,64 +1571,156 @@ export function usePodcastSubscriptions({
     void syncSubscriptions({ silent: true });
   }, [syncSubscriptions]);
 
+  const purgeExpiredTrashedAudio = useCallback(async () => {
+    const now = Date.now();
+    const expiredDocs = docsRef.current.filter(
+      (d) => d.deleted && d.deletedAt && now - d.deletedAt >= TRASH_AUDIO_MAX_AGE_MS
+    );
+    if (expiredDocs.length === 0) return;
+
+    const nextManaged: ManagedPodcastEpisodeMap = { ...managedRef.current };
+    let managedChanged = false;
+    for (const doc of expiredDocs) {
+      const rec = nextManaged[doc.id];
+      const binding = await getDocAudioBinding(doc.id);
+      const shouldClean = Boolean(binding?.managedByApp || rec?.audioDownloaded);
+      if (!shouldClean) continue;
+      await cleanupManagedAudioForDoc(doc.id, rec);
+      if (rec && (rec.audioDownloaded || rec.audioUri || rec.audioSourceType)) {
+        nextManaged[doc.id] = {
+          ...rec,
+          audioDownloaded: false,
+          audioUri: undefined,
+          audioSourceType: undefined,
+        };
+        managedChanged = true;
+      }
+    }
+    if (managedChanged) {
+      persistManaged(nextManaged);
+    }
+  }, [cleanupManagedAudioForDoc, persistManaged]);
+
   const startupCheckedRef = useRef(false);
   useEffect(() => {
     if (startupCheckedRef.current) return;
     startupCheckedRef.current = true;
     const timer = window.setTimeout(() => {
+      void purgeExpiredTrashedAudio();
       checkAndTriggerAutoSync();
     }, STARTUP_CHECK_DELAY_MS);
     return () => window.clearTimeout(timer);
-  }, [checkAndTriggerAutoSync]);
+  }, [checkAndTriggerAutoSync, purgeExpiredTrashedAudio]);
 
   useEffect(() => {
     const onVisibility = () => {
       if (document.visibilityState === 'visible') {
+        void purgeExpiredTrashedAudio();
         checkAndTriggerAutoSync();
       }
     };
     document.addEventListener('visibilitychange', onVisibility);
     return () => document.removeEventListener('visibilitychange', onVisibility);
-  }, [checkAndTriggerAutoSync]);
+  }, [checkAndTriggerAutoSync, purgeExpiredTrashedAudio]);
 
-  // Watch manual user deletions of managed podcast docs -> immediately free local audio & keep episodeGuid seen
+  // Keep local audio & managed records while podcast docs are in Trash so restore recovers audio offline;
+  // mark trashed episode GUIDs seen so they aren't re-imported, and purge audio only once docs are permanently gone.
   const deletedDocWatchSig = useMemo(() => {
-    const liveIds = new Set(docs.filter((d) => !d.deleted).map((d) => d.id));
-    const missing: string[] = [];
-    for (const docId of Object.keys(managedRef.current)) {
-      if (!liveIds.has(docId)) missing.push(docId);
+    const existingIds = new Set<string>();
+    const liveIds = new Set<string>();
+    for (const d of docs) {
+      existingIds.add(d.id);
+      if (!d.deleted) liveIds.add(d.id);
     }
-    missing.sort();
-    return `${managedVersion}|${missing.join(',')}`;
+    const trashed: string[] = [];
+    const purged: string[] = [];
+    for (const docId of Object.keys(managedRef.current)) {
+      if (!existingIds.has(docId)) purged.push(docId);
+      else if (!liveIds.has(docId)) trashed.push(docId);
+    }
+    trashed.sort();
+    purged.sort();
+    return `${managedVersion}|t:${trashed.join(',')}|p:${purged.join(',')}`;
   }, [docs, managedVersion]);
 
   useEffect(() => {
-    const liveIds = new Set(docsRef.current.filter((d) => !d.deleted).map((d) => d.id));
-    const orphaned: ManagedPodcastEpisodeRecord[] = [];
+    const existingIds = new Set<string>();
+    const liveIds = new Set<string>();
+    for (const d of docsRef.current) {
+      existingIds.add(d.id);
+      if (!d.deleted) liveIds.add(d.id);
+    }
+    const trashed: ManagedPodcastEpisodeRecord[] = [];
+    const purged: ManagedPodcastEpisodeRecord[] = [];
     for (const rec of Object.values(managedRef.current)) {
-      if (!liveIds.has(rec.docId)) {
-        orphaned.push(rec);
+      if (!existingIds.has(rec.docId)) {
+        purged.push(rec);
+      } else if (!liveIds.has(rec.docId)) {
+        trashed.push(rec);
       }
     }
-    if (orphaned.length === 0) return;
+    if (trashed.length === 0 && purged.length === 0) return;
 
-    void (async () => {
-      const nextManaged: ManagedPodcastEpisodeMap = { ...managedRef.current };
-      let nextSeen = { ...seenGuidsRef.current };
-      let changed = false;
-      for (const rec of orphaned) {
-        if (!nextManaged[rec.docId]) continue;
-        nextSeen = addSeenPodcastGuid(nextSeen, rec.podcastId, rec.episodeGuid);
-        await cleanupManagedAudioForDoc(rec.docId, rec);
-        delete nextManaged[rec.docId];
-        changed = true;
+    // For soft-deleted (in Trash) docs: keep audio & managed record, only ensure GUID is seen
+    if (trashed.length > 0) {
+      let nextSeen = seenGuidsRef.current;
+      let seenChanged = false;
+      for (const rec of trashed) {
+        if (!settingsRef.current.subscribedIds.includes(rec.podcastId)) continue;
+        const list = nextSeen[rec.podcastId];
+        if (!list || !list.includes(rec.episodeGuid)) {
+          nextSeen = addSeenPodcastGuid(nextSeen, rec.podcastId, rec.episodeGuid);
+          seenChanged = true;
+        }
       }
-      if (changed) {
+      if (seenChanged) {
         persistSeenGuids(nextSeen);
+      }
+    }
+
+    // For permanently purged (emptied from Trash) docs: free local audio & remove managed record
+    if (purged.length > 0) {
+      void (async () => {
+        const nextManaged: ManagedPodcastEpisodeMap = { ...managedRef.current };
+        let nextSeen = { ...seenGuidsRef.current };
+        let changed = false;
+        for (const rec of purged) {
+          if (!nextManaged[rec.docId]) continue;
+          nextSeen = addSeenPodcastGuid(nextSeen, rec.podcastId, rec.episodeGuid);
+          await cleanupManagedAudioForDoc(rec.docId, rec);
+          delete nextManaged[rec.docId];
+          changed = true;
+        }
+        if (changed) {
+          persistSeenGuids(nextSeen);
+          persistManaged(nextManaged);
+        }
+      })();
+    }
+  }, [deletedDocWatchSig, cleanupManagedAudioForDoc, persistManaged, persistSeenGuids]);
+
+  const purgeTrashedPodcastAudio = useCallback(
+    async (docIds: string[]) => {
+      if (docIds.length === 0) return;
+      const nextManaged: ManagedPodcastEpisodeMap = { ...managedRef.current };
+      let managedChanged = false;
+      for (const docId of docIds) {
+        const rec = nextManaged[docId];
+        if (rec) {
+          delete nextManaged[docId];
+          managedChanged = true;
+        }
+        const binding = await getDocAudioBinding(docId);
+        if (binding?.managedByApp || rec?.audioDownloaded) {
+          await cleanupManagedAudioForDoc(docId, rec);
+        }
+      }
+      if (managedChanged) {
         persistManaged(nextManaged);
       }
-    })();
-  }, [deletedDocWatchSig, cleanupManagedAudioForDoc, persistManaged, persistSeenGuids]);
+    },
+    [cleanupManagedAudioForDoc, persistManaged]
+  );
 
   // Compute live episode count per curated podcast for clean status indicators in Podcast tab
   const syncedDocCountByPodcast = useMemo(() => {
@@ -1696,6 +1784,7 @@ export function usePodcastSubscriptions({
       syncSubscriptions({ silent: options?.silent ?? false }),
     refreshPodcastBatch,
     completeAndSyncPodcastDoc,
+    purgeTrashedPodcastAudio,
     cancelPodcastSync: cancelSync,
     applySyncedPodcastSettings,
   };

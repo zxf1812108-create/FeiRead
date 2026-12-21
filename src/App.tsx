@@ -1609,6 +1609,7 @@ export default function App() {
           : d
       )
     );
+    refreshBoundAudioDocIds();
     setFoldersDirty(true);
     markAutoCatalogDirty();
   };
@@ -1647,8 +1648,11 @@ export default function App() {
     if (restoredTitle !== target.title) {
       showToast('已重命名恢复');
     }
+    refreshBoundAudioDocIds();
     markAutoCatalogDirty();
   };
+
+  const purgeTrashedPodcastAudioRef = useRef<((docIds: string[]) => Promise<void>) | null>(null);
 
   const handleEmptyTrash = () => {
     const now = Date.now();
@@ -1656,6 +1660,7 @@ export default function App() {
     const deletedDocs = docsRef.current.filter((d) => d.deleted);
     if (deletedFolderIds.length === 0 && deletedDocs.length === 0) return;
 
+    const purgedDocIds = deletedDocs.map((d) => d.id);
     setFolders((prev) => prev.filter((f) => !f.deleted));
     setDocs((prev) => prev.filter((d) => !d.deleted));
     setPurgedRecords((prev) => {
@@ -1669,6 +1674,9 @@ export default function App() {
       for (const id of deletedFolderIds) nextFolders[id] = now;
       return { docs: nextDocs, docFormats: nextDocFormats, folders: nextFolders };
     });
+    if (purgedDocIds.length > 0) {
+      void purgeTrashedPodcastAudioRef.current?.(purgedDocIds);
+    }
     setFoldersDirty(true);
   };
 
@@ -3209,6 +3217,7 @@ export default function App() {
     syncPodcastsNow,
     refreshPodcastBatch,
     completeAndSyncPodcastDoc,
+    purgeTrashedPodcastAudio,
     cancelPodcastSync,
     applySyncedPodcastSettings,
   } = usePodcastSubscriptions({
@@ -3285,6 +3294,7 @@ export default function App() {
   allRssFolderIdsRef.current = allRssFolderIds;
   completeAndSyncPodcastDocRef.current = completeAndSyncPodcastDoc;
   completeAndSyncRssDocRef.current = completeAndSyncRssDoc;
+  purgeTrashedPodcastAudioRef.current = purgeTrashedPodcastAudio;
 
   useEffect(() => {
     const onHiddenFlushCompleted = () => {

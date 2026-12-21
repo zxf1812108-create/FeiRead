@@ -38,6 +38,7 @@ import {
   WhistleSensitivity,
 } from '../types';
 import { stripDictExt } from '../utils/mdictStorage';
+import { getDocAudioBinding } from '../utils/audioStorage';
 import {
   AppThemeMode,
   getEffectiveCloudSyncMaxSizeKb,
@@ -306,6 +307,7 @@ export const SyncModal: React.FC<SyncModalProps> = ({
   const [activeTab, setActiveTab] = useState<SettingsTabId>('fetch');
   const [fetchSubTab, setFetchSubTab] = useState<FetchSubTabId>('podcast');
   const [confirmEmptyTrash, setConfirmEmptyTrash] = useState(false);
+  const [trashAudioBytes, setTrashAudioBytes] = useState(0);
   const [pendingUnsubscribeConfirm, setPendingUnsubscribeConfirm] = useState<{
     kind: 'podcast' | 'rss' | 'remove-custom-rss';
     id: string;
@@ -323,6 +325,41 @@ export const SyncModal: React.FC<SyncModalProps> = ({
   const [cloudSyncSizeInput, setCloudSyncSizeInput] = useState<string>(() =>
     String(getEffectiveCloudSyncMaxSizeKb(config))
   );
+
+  const deletedDocIdsSig = useMemo(
+    () =>
+      docs
+        .filter((d) => d.deleted)
+        .map((d) => d.id)
+        .sort()
+        .join(','),
+    [docs]
+  );
+
+  useEffect(() => {
+    if (activeTab !== 'trash') return;
+    const ids = deletedDocIdsSig ? deletedDocIdsSig.split(',') : [];
+    if (ids.length === 0) {
+      setTrashAudioBytes(0);
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      let total = 0;
+      for (const id of ids) {
+        const binding = await getDocAudioBinding(id);
+        if (binding?.managedByApp && binding.fileSize > 0) {
+          total += binding.fileSize;
+        }
+      }
+      if (!cancelled) {
+        setTrashAudioBytes(total);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, deletedDocIdsSig]);
 
   // Write-only encryption password fields (never pre-filled or displayed in plaintext)
   const [encEditMode, setEncEditMode] = useState<'none' | 'change' | 'reset' | 'clear'>('none');
@@ -3423,7 +3460,14 @@ export const SyncModal: React.FC<SyncModalProps> = ({
             <section className="space-y-2.5">
               <div className="flex items-center justify-between gap-2 px-0.5 min-h-[28px]">
                 <span className="text-[12px] text-[var(--fei-text-muted)]">
-                  30天后自动删除
+                  30天后删文 · 音频3天清理
+                  {trashAudioBytes > 0
+                    ? `（约 ${
+                        trashAudioBytes >= 1024 * 1024
+                          ? `${(trashAudioBytes / (1024 * 1024)).toFixed(trashAudioBytes >= 100 * 1024 * 1024 ? 0 : 1)} MB`
+                          : `${Math.max(1, Math.round(trashAudioBytes / 1024))} KB`
+                      }）`
+                    : ''}
                 </span>
 
                 {hasTrashItems &&
@@ -3433,6 +3477,7 @@ export const SyncModal: React.FC<SyncModalProps> = ({
                         type="button"
                         onClick={() => {
                           onEmptyTrash();
+                          setTrashAudioBytes(0);
                           setConfirmEmptyTrash(false);
                         }}
                         className="h-7 px-2.5 rounded-lg bg-[var(--fei-bg-subtle)] border border-[var(--fei-border-strong)] text-[var(--fei-text-primary)] text-[12px] font-medium hover:bg-[var(--fei-bg-selected)] transition-colors whitespace-nowrap cursor-pointer"
