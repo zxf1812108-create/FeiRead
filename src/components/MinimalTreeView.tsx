@@ -8,6 +8,7 @@ import React, {
 } from 'react';
 import { flushSync } from 'react-dom';
 import {
+  Check,
   ChevronDown,
   ChevronRight,
   CloudDownload,
@@ -17,7 +18,6 @@ import {
   RefreshCw,
   Search,
   Star,
-  Trash2,
   Wifi,
   X,
 } from 'lucide-react';
@@ -37,6 +37,7 @@ export interface MinimalTreeViewHandle {
   startCreateFolder: () => void;
   toggleSearch: () => void;
   flushRename: () => void;
+  requestDeleteSelection: () => void;
   handleSystemBack: () => boolean;
 }
 
@@ -48,11 +49,15 @@ interface MinimalTreeViewProps {
   initialScrollTop: number;
   activeTarget: TreeSelection | null;
   cutItem: TreeSelection | null;
+  selectedDocIds: Set<string>;
+  cutDocIds: Set<string>;
   pickCutMode: boolean;
   onToggleCollapse: (id: string) => void;
   onExpandFolder: (id: string) => void;
   onScrollTopChange: (scrollTop: number) => void;
   onSelectTarget: (target: TreeSelection) => void;
+  onToggleSelectDoc: (docId: string, seedActiveDocId?: string) => void;
+  onCancelMultiSelect: () => void;
   onClearSelection?: () => void;
   onOpenDoc?: (docId: string) => void;
   onCancelCut: () => void;
@@ -61,6 +66,7 @@ interface MinimalTreeViewProps {
   onRenameDoc: (docId: string, title: string) => void;
   onDeleteFolder: (folderId: string) => void;
   onDeleteDoc: (docId: string) => void;
+  onDeleteDocs: (docIds: string[]) => void;
   onCreateDocInFolder: (folderId: string | null) => void;
   onMoveFolderToPosition: (
     sourceFolderId: string,
@@ -161,11 +167,15 @@ export const MinimalTreeView = forwardRef<MinimalTreeViewHandle, MinimalTreeView
       initialScrollTop,
       activeTarget,
       cutItem,
+      selectedDocIds,
+      cutDocIds,
       pickCutMode,
       onToggleCollapse,
       onExpandFolder,
       onScrollTopChange,
       onSelectTarget,
+      onToggleSelectDoc,
+      onCancelMultiSelect,
       onClearSelection,
       onOpenDoc,
       onCancelCut,
@@ -174,6 +184,7 @@ export const MinimalTreeView = forwardRef<MinimalTreeViewHandle, MinimalTreeView
       onRenameDoc,
       onDeleteFolder,
       onDeleteDoc,
+      onDeleteDocs,
       onCreateDocInFolder,
       onMoveFolderToPosition,
       onMoveDocToPosition,
@@ -189,12 +200,14 @@ export const MinimalTreeView = forwardRef<MinimalTreeViewHandle, MinimalTreeView
   const searchInputRef = useRef<HTMLInputElement>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
-  const [confirmDeleteTarget, setConfirmDeleteTarget] = useState<{
-    kind: 'doc' | 'folder';
-    id: string;
-    name: string;
-    docCount?: number;
-  } | null>(null);
+  const [confirmDeleteTarget, setConfirmDeleteTarget] = useState<
+    | { kind: 'doc'; id: string; name: string }
+    | { kind: 'folder'; id: string; name: string; docCount?: number }
+    | { kind: 'docs'; ids: string[]; count: number }
+    | null
+  >(null);
+  const hasActiveCut = Boolean(cutItem) || cutDocIds.size > 0;
+  const isMultiSelectMode = selectedDocIds.size > 0 && cutDocIds.size === 0 && !cutItem;
   const debounceScrollRef = useRef<number | null>(null);
   const restoredScrollRef = useRef(false);
   const rowGestureCleanupRef = useRef<(() => void) | null>(null);
@@ -378,6 +391,56 @@ export const MinimalTreeView = forwardRef<MinimalTreeViewHandle, MinimalTreeView
       if (!current) return;
       commitRename(current);
     },
+    requestDeleteSelection() {
+      if (pickCutMode || hasActiveCut) return;
+      if (editingItemRef.current) {
+        editingItemRef.current = null;
+        setEditingItem(null);
+        setEditingName('');
+      }
+      if (selectedDocIds.size > 0) {
+        const ids = Array.from(selectedDocIds).filter((id) =>
+          docs.some((d) => !d.deleted && d.id === id)
+        );
+        if (ids.length === 0) return;
+        if (ids.length === 1) {
+          const doc = docs.find((d) => !d.deleted && d.id === ids[0]);
+          setConfirmDeleteTarget({
+            kind: 'doc',
+            id: ids[0],
+            name: doc?.title || '无标题文档',
+          });
+          return;
+        }
+        setConfirmDeleteTarget({
+          kind: 'docs',
+          ids,
+          count: ids.length,
+        });
+        return;
+      }
+      if (!activeTarget) return;
+      if (activeTarget.kind === 'folder') {
+        if (activeTarget.id === INBOX_FOLDER_ID) return;
+        const folder = folders.find((f) => !f.deleted && f.id === activeTarget.id);
+        if (!folder) return;
+        const docCount = docs.filter((d) => !d.deleted && d.folderId === folder.id).length;
+        setConfirmDeleteTarget({
+          kind: 'folder',
+          id: folder.id,
+          name: folder.name,
+          docCount,
+        });
+        return;
+      }
+      const doc = docs.find((d) => !d.deleted && d.id === activeTarget.id);
+      if (!doc) return;
+      setConfirmDeleteTarget({
+        kind: 'doc',
+        id: doc.id,
+        name: doc.title || '无标题文档',
+      });
+    },
     handleSystemBack() {
       if (confirmDeleteTarget) {
         setConfirmDeleteTarget(null);
@@ -530,18 +593,6 @@ export const MinimalTreeView = forwardRef<MinimalTreeViewHandle, MinimalTreeView
     setEditingName('');
   };
 
-  const requestDeleteFromEdit = (target: {
-    kind: 'doc' | 'folder';
-    id: string;
-    name: string;
-    docCount?: number;
-  }) => {
-    editingItemRef.current = null;
-    setEditingItem(null);
-    setEditingName('');
-    setConfirmDeleteTarget(target);
-  };
-
   const clearDragState = () => {
     setHoldReadyTarget(null);
     setDragging(null);
@@ -571,7 +622,7 @@ export const MinimalTreeView = forwardRef<MinimalTreeViewHandle, MinimalTreeView
     payload: TreeSelection,
     currentName: string
   ) => {
-    if (pickCutMode || Boolean(cutItem)) return;
+    if (pickCutMode || hasActiveCut || isMultiSelectMode) return;
     if (payload.kind === 'folder' && payload.id === INBOX_FOLDER_ID) return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
 
@@ -860,8 +911,9 @@ export const MinimalTreeView = forwardRef<MinimalTreeViewHandle, MinimalTreeView
   };
 
   const renderArticleRow = (doc: ArticleDoc, folderId: string | null) => {
-    const isTarget = activeTarget?.kind === 'doc' && activeTarget.id === doc.id;
-    const isCut = cutItem?.kind === 'doc' && cutItem.id === doc.id;
+    const isSelectedInMulti = isMultiSelectMode && selectedDocIds.has(doc.id);
+    const isTarget = !isMultiSelectMode && activeTarget?.kind === 'doc' && activeTarget.id === doc.id;
+    const isCut = (cutItem?.kind === 'doc' && cutItem.id === doc.id) || cutDocIds.has(doc.id);
     const isDragging = dragging?.kind === 'doc' && dragging.id === doc.id;
     const isHoldReady = holdReadyTarget?.kind === 'doc' && holdReadyTarget.id === doc.id;
     const isDropBefore = docDrop?.docId === doc.id && docDrop.position === 'before';
@@ -887,7 +939,7 @@ export const MinimalTreeView = forwardRef<MinimalTreeViewHandle, MinimalTreeView
             ? 'opacity-45 border border-dashed border-[var(--fei-text-muted)]'
             : isHoldReady
               ? 'bg-[var(--fei-bg-selected)] border border-[var(--fei-text-muted)]'
-              : isTarget
+              : isSelectedInMulti || isTarget
                 ? 'bg-[var(--fei-bg-selected)] border border-transparent eink:border-[var(--fei-border-strong)]'
                 : 'border border-transparent hover:bg-[var(--fei-bg-hover)]'
         }`}
@@ -899,30 +951,38 @@ export const MinimalTreeView = forwardRef<MinimalTreeViewHandle, MinimalTreeView
           <div className="pointer-events-none absolute -bottom-[1px] left-11 right-2 h-[2px] bg-[var(--fei-text-primary)] rounded-full z-10" />
         )}
 
-        {isEditingThisDoc ? (
+        {isEditingThisDoc || pickCutMode || hasActiveCut ? (
+          <span aria-hidden="true" className="w-9 h-9 -ml-1 shrink-0" />
+        ) : (
           <button
             type="button"
-            onPointerDown={(e) => {
-              e.stopPropagation();
-              e.preventDefault();
-            }}
-            onMouseDown={(e) => e.preventDefault()}
+            onPointerDown={(e) => e.stopPropagation()}
             onClick={(e) => {
               e.stopPropagation();
-              requestDeleteFromEdit({
-                kind: 'doc',
-                id: doc.id,
-                name: doc.title || '无标题文档',
-              });
+              if (suppressClickRef.current) return;
+              onToggleSelectDoc(doc.id);
             }}
-            aria-label={`删除文档 ${doc.title || '无标题文档'}`}
-            title="删除文档"
-            className="w-9 h-9 -ml-1 flex items-center justify-center rounded-lg text-[var(--fei-text-muted)]/55 hover:text-[var(--fei-text-primary)] hover:bg-[var(--fei-bg-hover)] transition-colors shrink-0 cursor-pointer"
+            aria-label={
+              isSelectedInMulti
+                ? `取消选择文档 ${doc.title || '无标题文档'}`
+                : `选择文档 ${doc.title || '无标题文档'}`
+            }
+            aria-pressed={isSelectedInMulti}
+            title={isMultiSelectMode ? (isSelectedInMulti ? '取消选择' : '选中') : '多选文档'}
+            className="w-9 h-9 -ml-1 flex items-center justify-center rounded-lg shrink-0 cursor-pointer"
           >
-            <Trash2 className="w-[15px] h-[15px]" strokeWidth={1.65} />
+            <span
+              className={`w-[15px] h-[15px] rounded-[4px] border flex items-center justify-center transition-opacity ${
+                isSelectedInMulti
+                  ? 'bg-[var(--fei-text-primary)] border-[var(--fei-text-primary)] text-[var(--fei-bg-surface)] opacity-100'
+                  : isMultiSelectMode
+                    ? 'border-[var(--fei-text-muted)]/60 opacity-100'
+                    : 'border-[var(--fei-text-muted)]/45 opacity-0 group-hover:opacity-75'
+              }`}
+            >
+              {isSelectedInMulti && <Check className="w-3 h-3" strokeWidth={2.5} />}
+            </span>
           </button>
-        ) : (
-          <span aria-hidden="true" className="w-9 h-9 -ml-1 shrink-0" />
         )}
 
         {isEditingThisDoc ? (
@@ -949,14 +1009,25 @@ export const MinimalTreeView = forwardRef<MinimalTreeViewHandle, MinimalTreeView
               handleRowPointerDown(e, { kind: 'doc', id: doc.id }, doc.title || '')
             }
             onContextMenu={(e) => e.preventDefault()}
-            onClick={() => {
+            onClick={(e) => {
               if (suppressClickRef.current) return;
-              if (isFiltering && !pickCutMode && !cutItem) {
+              if (!pickCutMode && !hasActiveCut && (e.metaKey || e.ctrlKey)) {
+                onToggleSelectDoc(
+                  doc.id,
+                  activeTarget?.kind === 'doc' ? activeTarget.id : undefined
+                );
+                return;
+              }
+              if (isMultiSelectMode) {
+                onToggleSelectDoc(doc.id);
+                return;
+              }
+              if (isFiltering && !pickCutMode && !hasActiveCut) {
                 onSelectTarget({ kind: 'doc', id: doc.id });
                 onOpenDoc?.(doc.id);
                 return;
               }
-              if (!pickCutMode && !cutItem && isTarget) {
+              if (!pickCutMode && !hasActiveCut && isTarget) {
                 onOpenDoc?.(doc.id);
                 return;
               }
@@ -1100,20 +1171,26 @@ export const MinimalTreeView = forwardRef<MinimalTreeViewHandle, MinimalTreeView
           </div>
         )}
 
-        {/* Status strip only when cutting or selecting item to cut */}
-        {(pickCutMode || cutLabel) && (
+        {/* Status strip when cutting, picking item to cut, or multi-selecting documents */}
+        {(pickCutMode || cutLabel || cutDocIds.size > 0 || isMultiSelectMode) && (
           <div
             data-cut-strip="true"
             className="mb-3 px-3.5 py-2.5 rounded-lg bg-[var(--fei-bg-subtle)] border border-[var(--fei-border)] flex items-center justify-between gap-3 text-[13px]"
           >
             <span className="text-[var(--fei-text-muted)] truncate">
-              {cutLabel
-                ? `已剪切 ${cutLabel} — 点选目标位置后，点击底部插入图标插入其下方`
-                : '请点击要剪切的目录或文章'}
+              {cutDocIds.size > 0
+                ? `已剪切 ${cutDocIds.size} 篇文档 — 点选目标位置后，点击底部插入图标插入其下方`
+                : cutLabel
+                  ? `已剪切 ${cutLabel} — 点选目标位置后，点击底部插入图标插入其下方`
+                  : pickCutMode
+                    ? '请点击要剪切的目录或文章'
+                    : `已选 ${selectedDocIds.size} 篇文档`}
             </span>
             <button
               type="button"
-              onClick={onCancelCut}
+              onClick={
+                pickCutMode || cutLabel || cutDocIds.size > 0 ? onCancelCut : onCancelMultiSelect
+              }
               className="text-[var(--fei-text-muted)] hover:text-[var(--fei-text-primary)] shrink-0 whitespace-nowrap transition-colors"
             >
               取消
@@ -1157,7 +1234,11 @@ export const MinimalTreeView = forwardRef<MinimalTreeViewHandle, MinimalTreeView
                   onContextMenu={(e) => e.preventDefault()}
                   onClick={() => {
                     if (suppressClickRef.current) return;
-                    if (!pickCutMode && !cutItem && isInboxTarget) {
+                    if (isMultiSelectMode) {
+                      toggleExpand(INBOX_FOLDER_ID);
+                      return;
+                    }
+                    if (!pickCutMode && !hasActiveCut && isInboxTarget) {
                       toggleExpand(INBOX_FOLDER_ID);
                       return;
                     }
@@ -1251,46 +1332,25 @@ export const MinimalTreeView = forwardRef<MinimalTreeViewHandle, MinimalTreeView
                         : 'border border-transparent hover:bg-[var(--fei-bg-hover)]'
                 }`}
               >
-                {isEditingThisFolder ? (
-                  <button
-                    type="button"
-                    onPointerDown={(e) => {
-                      e.stopPropagation();
-                      e.preventDefault();
-                    }}
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      requestDeleteFromEdit({
-                        kind: 'folder',
-                        id: folder.id,
-                        name: folder.name,
-                        docCount: folderDocs.length,
-                      });
-                    }}
-                    aria-label={`删除目录 ${folder.name}`}
-                    title="删除目录"
-                    className="w-9 h-9 -ml-1 flex items-center justify-center rounded-lg text-[var(--fei-text-muted)]/55 hover:text-[var(--fei-text-primary)] hover:bg-[var(--fei-bg-hover)] transition-colors shrink-0 cursor-pointer"
-                  >
-                    <Trash2 className="w-[15px] h-[15px]" strokeWidth={1.65} />
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      toggleExpand(folder.id);
-                    }}
-                    aria-label={isExpanded ? '收起目录' : '展开目录'}
-                    className="w-9 h-9 -ml-1 flex items-center justify-center text-[var(--fei-text-muted)] shrink-0"
-                  >
-                    {isExpanded ? (
-                      <ChevronDown className="w-4 h-4" />
-                    ) : (
-                      <ChevronRight className="w-4 h-4" />
-                    )}
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onPointerDown={(e) => {
+                    if (isEditingThisFolder) e.stopPropagation();
+                  }}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (isEditingThisFolder) return;
+                    toggleExpand(folder.id);
+                  }}
+                  aria-label={isExpanded ? '收起目录' : '展开目录'}
+                  className="w-9 h-9 -ml-1 flex items-center justify-center text-[var(--fei-text-muted)] shrink-0"
+                >
+                  {isExpanded ? (
+                    <ChevronDown className="w-4 h-4" />
+                  ) : (
+                    <ChevronRight className="w-4 h-4" />
+                  )}
+                </button>
 
                 {isEditingThisFolder ? (
                   <input
@@ -1318,7 +1378,11 @@ export const MinimalTreeView = forwardRef<MinimalTreeViewHandle, MinimalTreeView
                     onContextMenu={(e) => e.preventDefault()}
                     onClick={() => {
                       if (suppressClickRef.current) return;
-                      if (!pickCutMode && !cutItem && isTarget) {
+                      if (isMultiSelectMode) {
+                        toggleExpand(folder.id);
+                        return;
+                      }
+                      if (!pickCutMode && !hasActiveCut && isTarget) {
                         toggleExpand(folder.id);
                         return;
                       }
@@ -1387,22 +1451,6 @@ export const MinimalTreeView = forwardRef<MinimalTreeViewHandle, MinimalTreeView
                     className="w-7 h-7 inline-flex items-center justify-center rounded text-[var(--fei-text-muted)] hover:text-[var(--fei-text-primary)] transition-colors"
                   >
                     <Pencil className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    title="删除目录"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setConfirmDeleteTarget({
-                        kind: 'folder',
-                        id: folder.id,
-                        name: folder.name,
-                        docCount: folderDocs.length,
-                      });
-                    }}
-                    className="w-7 h-7 inline-flex items-center justify-center rounded text-[var(--fei-text-muted)] hover:text-[var(--fei-text-primary)] transition-colors"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
                   </button>
                 </div>
               </div>
@@ -1510,11 +1558,13 @@ export const MinimalTreeView = forwardRef<MinimalTreeViewHandle, MinimalTreeView
                 移入回收站
               </div>
               <p className="text-[13px] leading-relaxed text-[var(--fei-text-secondary)] break-words">
-                {confirmDeleteTarget.kind === 'folder'
-                  ? confirmDeleteTarget.docCount && confirmDeleteTarget.docCount > 0
-                    ? `确定将目录「${confirmDeleteTarget.name}」及其中 ${confirmDeleteTarget.docCount} 篇文档移入回收站？`
-                    : `确定将目录「${confirmDeleteTarget.name}」移入回收站？`
-                  : `确定将「${confirmDeleteTarget.name}」移入回收站？`}
+                {confirmDeleteTarget.kind === 'docs'
+                  ? `确定将选中的 ${confirmDeleteTarget.count} 篇文档移入回收站？`
+                  : confirmDeleteTarget.kind === 'folder'
+                    ? confirmDeleteTarget.docCount && confirmDeleteTarget.docCount > 0
+                      ? `确定将目录「${confirmDeleteTarget.name}」及其中 ${confirmDeleteTarget.docCount} 篇文档移入回收站？`
+                      : `确定将目录「${confirmDeleteTarget.name}」移入回收站？`
+                    : `确定将「${confirmDeleteTarget.name}」移入回收站？`}
               </p>
               <p className="text-[11.5px] text-[var(--fei-text-muted)]">
                 30 天内可在设置 · 回收中恢复
@@ -1534,7 +1584,9 @@ export const MinimalTreeView = forwardRef<MinimalTreeViewHandle, MinimalTreeView
                 onClick={() => {
                   const target = confirmDeleteTarget;
                   setConfirmDeleteTarget(null);
-                  if (target.kind === 'folder') {
+                  if (target.kind === 'docs') {
+                    onDeleteDocs(target.ids);
+                  } else if (target.kind === 'folder') {
                     onDeleteFolder(target.id);
                   } else {
                     onDeleteDoc(target.id);

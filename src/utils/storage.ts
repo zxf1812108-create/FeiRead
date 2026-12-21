@@ -408,13 +408,14 @@ export function saveActiveMdictId(dictId: string | null): void {
   }
 }
 
-export type TreeToolbarIconId = 'import' | 'newFolder' | 'cut' | 'encrypt' | 'attach';
+export type TreeToolbarIconId = 'import' | 'newFolder' | 'cut' | 'delete' | 'encrypt' | 'attach';
 export type DocToolbarIconId = 'back' | 'audio' | 'whistle';
 
 export const DEFAULT_TREE_TOOLBAR_ORDER: TreeToolbarIconId[] = [
   'import',
   'newFolder',
   'cut',
+  'delete',
   'encrypt',
   'attach',
 ];
@@ -470,6 +471,15 @@ function migrateTreeToolbarRaw(parsed: unknown): TreeToolbarIconId[] {
     const cutIdx = existing.indexOf('cut');
     const insertAt = cutIdx >= 0 ? cutIdx : 0;
     existing.splice(insertAt, 0, ...missingLeading);
+  }
+  // Insert newly introduced 'delete' icon directly after 'cut' if missing
+  if (!seen.has('delete')) {
+    const cutIdx = existing.indexOf('cut');
+    if (cutIdx >= 0) {
+      existing.splice(cutIdx + 1, 0, 'delete');
+    } else {
+      existing.push('delete');
+    }
   }
   return normalizeToolbarOrder(existing, DEFAULT_TREE_TOOLBAR_ORDER);
 }

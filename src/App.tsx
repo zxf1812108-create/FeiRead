@@ -10,6 +10,7 @@ import {
   Scissors,
   Settings,
   Undo2,
+  X,
 } from 'lucide-react';
 import { AudioBindModal } from './components/AudioBindModal';
 import { DocAudioBinding } from './utils/audioAlignment';
@@ -338,7 +339,28 @@ export default function App() {
     () => initialTreeState.activeTarget
   );
   const [cutItem, setCutItem] = useState<TreeSelection | null>(null);
+  const [selectedDocIds, setSelectedDocIds] = useState<string[]>([]);
+  const [cutDocIds, setCutDocIds] = useState<string[]>([]);
   const [pickCutMode, setPickCutMode] = useState(false);
+
+  const selectedDocIdSet = useMemo(() => new Set(selectedDocIds), [selectedDocIds]);
+  const cutDocIdSet = useMemo(() => new Set(cutDocIds), [cutDocIds]);
+  const hasActiveCut = Boolean(cutItem) || cutDocIds.length > 0;
+  const isMultiSelectMode = selectedDocIds.length > 0 && !hasActiveCut;
+
+  useEffect(() => {
+    const liveIds = new Set(docs.filter((d) => !d.deleted).map((d) => d.id));
+    setSelectedDocIds((prev) => {
+      if (prev.length === 0) return prev;
+      const next = prev.filter((id) => liveIds.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+    setCutDocIds((prev) => {
+      if (prev.length === 0) return prev;
+      const next = prev.filter((id) => liveIds.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [docs]);
 
   const [storageDir, setStorageDir] = useState<StorageDirectoryConfig>(() =>
     loadStorageDirConfig()
@@ -1446,6 +1468,12 @@ export default function App() {
       if (cutItem?.kind === 'doc' && cutItem.id === payload.id) {
         setCutItem(null);
       }
+      setSelectedDocIds((prev) =>
+        prev.includes(payload.id) ? prev.filter((id) => id !== payload.id) : prev
+      );
+      setCutDocIds((prev) =>
+        prev.includes(payload.id) ? prev.filter((id) => id !== payload.id) : prev
+      );
       markAutoCatalogDirty();
       return;
     }
@@ -1502,6 +1530,48 @@ export default function App() {
     ) {
       setCutItem(null);
     }
+    setSelectedDocIds((prev) => {
+      if (prev.length === 0) return prev;
+      const next = prev.filter((id) => !docIdsInFolder.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+    setCutDocIds((prev) => {
+      if (prev.length === 0) return prev;
+      const next = prev.filter((id) => !docIdsInFolder.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  };
+
+  const handleMoveDocsToTrash = (docIds: string[]) => {
+    const idSet = new Set(docIds);
+    if (idSet.size === 0) return;
+    const now = Date.now();
+    setDocs((prev) =>
+      prev.map((d) =>
+        idSet.has(d.id) && !d.deleted
+          ? {
+              ...d,
+              deleted: true,
+              deletedAt: now,
+              deletedByFolderId: undefined,
+              updatedAt: now,
+              syncStatus: 'dirty',
+            }
+          : d
+      )
+    );
+    if (selectedDocId && idSet.has(selectedDocId)) {
+      setSelectedDocId(null);
+    }
+    if (activeTarget?.kind === 'doc' && idSet.has(activeTarget.id)) {
+      setActiveTarget(null);
+    }
+    if (cutItem?.kind === 'doc' && idSet.has(cutItem.id)) {
+      setCutItem(null);
+    }
+    setSelectedDocIds((prev) => prev.filter((id) => !idSet.has(id)));
+    setCutDocIds((prev) => prev.filter((id) => !idSet.has(id)));
+    markAutoCatalogDirty();
   };
 
   const handleRestoreFolderFromTrash = (folderId: string) => {
@@ -1760,7 +1830,143 @@ export default function App() {
     markAutoCatalogDirty();
   };
 
+  const getOrderedDocIds = (ids: string[]): string[] => {
+    const idSet = new Set(ids);
+    const liveDocs = docsRef.current.filter((d) => !d.deleted && idSet.has(d.id));
+    if (liveDocs.length <= 1) return liveDocs.map((d) => d.id);
+
+    const folderOrder = new Map<string, number>();
+    folderOrder.set(INBOX_FOLDER_ID, -1);
+    activeFolders.forEach((f, idx) => folderOrder.set(f.id, idx));
+    const uncategorizedRank = activeFolders.length + 1;
+
+    return liveDocs
+      .slice()
+      .sort((a, b) => {
+        const rankA = a.folderId ? (folderOrder.get(a.folderId) ?? uncategorizedRank) : uncategorizedRank;
+        const rankB = b.folderId ? (folderOrder.get(b.folderId) ?? uncategorizedRank) : uncategorizedRank;
+        if (rankA !== rankB) return rankA - rankB;
+        return a.order - b.order || b.updatedAt - a.updatedAt;
+      })
+      .map((d) => d.id);
+  };
+
+  const handleMoveDocsBatchToPosition = (
+    docIds: string[],
+    targetFolderId: string | null,
+    targetDocId: string | null,
+    position: InsertPosition
+  ): boolean => {
+    if (targetFolderId === INBOX_FOLDER_ID) return false;
+    const movingIdSet = new Set(docIds);
+    const movingDocs = docIds
+      .map((id) => docsRef.current.find((d) => d.id === id && !d.deleted))
+      .filter((d): d is ArticleDoc => Boolean(d));
+    if (movingDocs.length === 0) return false;
+
+    const occupiedKeys = new Set(
+      docsRef.current
+        .filter(
+          (d) =>
+            !d.deleted &&
+            (d.folderId ?? null) === (targetFolderId ?? null) &&
+            !movingIdSet.has(d.id)
+        )
+        .map((d) => getDocTitleCompareKey(d.title))
+    );
+    for (const movingDoc of movingDocs) {
+      const key = getDocTitleCompareKey(movingDoc.title);
+      if (occupiedKeys.has(key)) {
+        showToast(`目标目录已有同名文档「${movingDoc.title || '无标题文档'}」`);
+        return false;
+      }
+      occupiedKeys.add(key);
+    }
+
+    const now = Date.now();
+    setDocs((prev) => {
+      const liveMoving = docIds
+        .map((id) => prev.find((d) => d.id === id && !d.deleted))
+        .filter((d): d is ArticleDoc => Boolean(d));
+      if (liveMoving.length === 0) return prev;
+
+      const targetSiblings = prev
+        .filter(
+          (d) =>
+            !d.deleted &&
+            (d.folderId ?? null) === (targetFolderId ?? null) &&
+            !movingIdSet.has(d.id)
+        )
+        .sort((a, b) => a.order - b.order || b.updatedAt - a.updatedAt);
+
+      let insertIdx = targetSiblings.length;
+      if (targetDocId && position !== 'end') {
+        const targetIdx = targetSiblings.findIndex((d) => d.id === targetDocId);
+        if (targetIdx >= 0) {
+          insertIdx = position === 'before' ? targetIdx : targetIdx + 1;
+        }
+      } else if (targetDocId === null && position === 'before') {
+        insertIdx = 0;
+      }
+
+      const nextSiblings = [...targetSiblings];
+      nextSiblings.splice(
+        insertIdx,
+        0,
+        ...liveMoving.map((doc) => ({
+          ...doc,
+          folderId: targetFolderId,
+          updatedAt: now,
+          syncStatus: 'dirty' as const,
+        }))
+      );
+
+      const orderMap = new Map(nextSiblings.map((d, i) => [d.id, i]));
+
+      return prev.map((d) => {
+        if (movingIdSet.has(d.id) && !d.deleted) {
+          return {
+            ...d,
+            folderId: targetFolderId,
+            order: orderMap.get(d.id) ?? d.order,
+            updatedAt: now,
+            syncStatus: 'dirty',
+          };
+        }
+        if (orderMap.has(d.id)) {
+          const nextOrder = orderMap.get(d.id)!;
+          if (nextOrder !== d.order) {
+            return { ...d, order: nextOrder, updatedAt: now, syncStatus: 'dirty' };
+          }
+        }
+        return d;
+      });
+    });
+    markAutoCatalogDirty();
+    return true;
+  };
+
   // Bottom Toolbar: Selection, Cut, Paste & Encrypt Handlers
+  const handleToggleSelectDoc = (docId: string, seedActiveDocId?: string) => {
+    if (pickCutMode || hasActiveCut) return;
+    const isLive = docsRef.current.some((d) => !d.deleted && d.id === docId);
+    if (!isLive) return;
+    setSelectedDocIds((prev) => {
+      if (prev.includes(docId)) {
+        return prev.filter((id) => id !== docId);
+      }
+      if (
+        prev.length === 0 &&
+        seedActiveDocId &&
+        seedActiveDocId !== docId &&
+        docsRef.current.some((d) => !d.deleted && d.id === seedActiveDocId)
+      ) {
+        return [seedActiveDocId, docId];
+      }
+      return [...prev, docId];
+    });
+  };
+
   const handleSelectTreeTarget = (target: TreeSelection) => {
     if (pickCutMode) {
       if (target.kind === 'folder' && target.id === INBOX_FOLDER_ID) {
@@ -1773,6 +1979,9 @@ export default function App() {
       setTreeStateUpdatedAt(Date.now());
       setFoldersDirty(true);
       return;
+    }
+    if (selectedDocIds.length > 0 && !hasActiveCut) {
+      setSelectedDocIds([]);
     }
     if (activeTarget?.kind !== target.kind || activeTarget?.id !== target.id) {
       setActiveTarget(target);
@@ -1792,6 +2001,10 @@ export default function App() {
   }, [activeTarget, docs]);
 
   const handleEncryptButtonClick = () => {
+    if (isMultiSelectMode) {
+      showToast('多选时暂不可加密');
+      return;
+    }
     if (!activeTarget) {
       showToast('请先选文档或目录');
       return;
@@ -1856,9 +2069,63 @@ export default function App() {
   };
 
   const handleCutOrInsertClick = () => {
+    if (cutDocIds.length > 0) {
+      if (!activeTarget) {
+        showToast('请先选目标位置');
+        return;
+      }
+      if (activeTarget.kind === 'doc') {
+        if (cutDocIds.includes(activeTarget.id)) {
+          setCutDocIds([]);
+          showToast('已取消移动');
+          return;
+        }
+        const targetDoc = docs.find((d) => d.id === activeTarget.id && !d.deleted);
+        if (!targetDoc) return;
+        if (targetDoc.folderId === INBOX_FOLDER_ID) {
+          showToast('不能将文档移入 inbox 目录');
+          return;
+        }
+        const moved = handleMoveDocsBatchToPosition(
+          cutDocIds,
+          targetDoc.folderId,
+          targetDoc.id,
+          'after'
+        );
+        if (moved) {
+          const count = cutDocIds.length;
+          setActiveTarget({ kind: 'doc', id: cutDocIds[0] });
+          setCutDocIds([]);
+          showToast(`已移动 ${count} 篇文档`);
+        }
+        return;
+      }
+      if (activeTarget.id === INBOX_FOLDER_ID) {
+        showToast('不能将文档移入 inbox 目录');
+        return;
+      }
+      const moved = handleMoveDocsBatchToPosition(cutDocIds, activeTarget.id, null, 'before');
+      if (moved) {
+        const count = cutDocIds.length;
+        handleExpandFolder(activeTarget.id);
+        setActiveTarget({ kind: 'doc', id: cutDocIds[0] });
+        setCutDocIds([]);
+        showToast(`已移动 ${count} 篇文档`);
+      }
+      return;
+    }
+
     if (!cutItem) {
       if (pickCutMode) {
         setPickCutMode(false);
+        return;
+      }
+      if (selectedDocIds.length > 0) {
+        const ordered = getOrderedDocIds(selectedDocIds);
+        if (ordered.length === 0) return;
+        setCutDocIds(ordered);
+        setSelectedDocIds([]);
+        setActiveTarget(null);
         return;
       }
       if (activeTarget) {
@@ -2044,6 +2311,7 @@ export default function App() {
       const target = docsRef.current.find((d) => d.id === docId);
       const nextTarget: TreeSelection = { kind: 'doc', id: docId };
       captureAndSaveTreeState(nextTarget);
+      setSelectedDocIds([]);
       setActiveTarget(nextTarget);
       setSelectedDocId(docId);
       setLiveReadProgress(target?.readProgress ?? 0);
@@ -6091,9 +6359,15 @@ export default function App() {
       return;
     }
 
-    if (pickCutMode || cutItem) {
+    if (pickCutMode || cutItem || cutDocIds.length > 0) {
       setPickCutMode(false);
       setCutItem(null);
+      setCutDocIds([]);
+      return;
+    }
+
+    if (selectedDocIds.length > 0) {
+      setSelectedDocIds([]);
       return;
     }
 
@@ -6214,11 +6488,15 @@ export default function App() {
             initialScrollTop={treeScrollTop}
             activeTarget={activeTarget}
             cutItem={cutItem}
+            selectedDocIds={selectedDocIdSet}
+            cutDocIds={cutDocIdSet}
             pickCutMode={pickCutMode}
             onToggleCollapse={handleToggleFolderCollapse}
             onExpandFolder={handleExpandFolder}
             onScrollTopChange={handleTreeScrollTopChange}
             onSelectTarget={handleSelectTreeTarget}
+            onToggleSelectDoc={handleToggleSelectDoc}
+            onCancelMultiSelect={() => setSelectedDocIds([])}
             onClearSelection={() => {
               if (activeTarget !== null) {
                 setActiveTarget(null);
@@ -6229,6 +6507,7 @@ export default function App() {
             onOpenDoc={handleOpenDoc}
             onCancelCut={() => {
               setCutItem(null);
+              setCutDocIds([]);
               setPickCutMode(false);
             }}
             onCreateFolder={handleCreateFolder}
@@ -6236,6 +6515,7 @@ export default function App() {
             onRenameDoc={handleRenameDoc}
             onDeleteFolder={handleDeleteFolder}
             onDeleteDoc={(docId) => handleMoveToTrash({ kind: 'doc', id: docId })}
+            onDeleteDocs={handleMoveDocsToTrash}
             onCreateDocInFolder={(folderId) => handleCreateDoc(folderId)}
             onMoveFolderToPosition={handleMoveFolderToPosition}
             onMoveDocToPosition={handleMoveDocToPosition}
@@ -6476,7 +6756,8 @@ export default function App() {
 
                 if (iconId === 'cut') {
                   const canCut =
-                    Boolean(cutItem) ||
+                    hasActiveCut ||
+                    selectedDocIds.length > 0 ||
                     (activeTarget !== null &&
                       !(activeTarget.kind === 'folder' && activeTarget.id === INBOX_FOLDER_ID));
                   return (
@@ -6491,30 +6772,34 @@ export default function App() {
                         handleCutOrInsertClick();
                       }}
                       aria-label={
-                        cutItem
+                        hasActiveCut
                           ? '插入到当前选中位置的下方'
-                          : canCut
-                            ? '剪切目录或文章'
-                            : '请先选中要剪切的目录或文章'
+                          : selectedDocIds.length > 0
+                            ? `剪切选中的 ${selectedDocIds.length} 篇文档`
+                            : canCut
+                              ? '剪切目录或文章'
+                              : '请先选中要剪切的目录或文章'
                       }
                       title={
-                        cutItem
+                        hasActiveCut
                           ? '插入到当前选中位置的下方'
-                          : canCut
-                            ? '剪切选定的目录或文章（可拖动调整图标位置）'
-                            : '请先选中可剪切的目录或文章'
+                          : selectedDocIds.length > 0
+                            ? `剪切选中的 ${selectedDocIds.length} 篇文档（可拖动调整图标位置）`
+                            : canCut
+                              ? '剪切选定的目录或文章（可拖动调整图标位置）'
+                              : '请先选中可剪切的目录或文章'
                       }
                       className={`w-[42px] sm:w-[48px] h-[46px] inline-flex items-center justify-center rounded-lg transition-all shrink-0 touch-none select-none ${
                         isDraggingThis
                           ? dragCls
-                          : cutItem
+                          : hasActiveCut
                             ? 'bg-[var(--fei-bg-selected)] border border-transparent eink:border-[var(--fei-border-strong)] text-[var(--fei-text-primary)]'
                             : !canCut
                               ? 'text-[var(--fei-text-muted)] opacity-30 eink:opacity-45'
                               : 'text-[var(--fei-text-muted)] hover:bg-[var(--fei-bg-hover)]'
                       }`}
                     >
-                      {cutItem ? (
+                      {hasActiveCut ? (
                         <InsertBelowIcon className="w-[21px] h-[21px]" strokeWidth={1.8} />
                       ) : (
                         <Scissors className="w-[21px] h-[21px]" strokeWidth={1.8} />
@@ -6523,10 +6808,75 @@ export default function App() {
                   );
                 }
 
+                if (iconId === 'delete') {
+                  const isInboxSelected =
+                    selectedDocIds.length === 0 &&
+                    activeTarget?.kind === 'folder' &&
+                    activeTarget.id === INBOX_FOLDER_ID;
+                  const canDelete =
+                    !hasActiveCut &&
+                    !pickCutMode &&
+                    (selectedDocIds.length > 0 || (activeTarget !== null && !isInboxSelected));
+                  return (
+                    <button
+                      key={iconId}
+                      ref={bindRef}
+                      type="button"
+                      aria-disabled={!canDelete}
+                      onPointerDown={(e) => handleToolbarIconPointerDown(e, 'delete')}
+                      onClick={() => {
+                        if (suppressToolbarClickRef.current) return;
+                        if (hasActiveCut || pickCutMode) {
+                          showToast('请先完成或取消当前剪切');
+                          return;
+                        }
+                        if (!canDelete) {
+                          showToast(
+                            isInboxSelected
+                              ? 'inbox 目录不可删除'
+                              : '请先选中要删除的文档或目录'
+                          );
+                          return;
+                        }
+                        treeViewRef.current?.requestDeleteSelection();
+                      }}
+                      aria-label={
+                        selectedDocIds.length > 0
+                          ? `删除选中的 ${selectedDocIds.length} 篇文档`
+                          : canDelete
+                            ? '删除当前选中的文档或目录'
+                            : isInboxSelected
+                              ? 'inbox 目录不可删除'
+                              : '请先选中要删除的文档或目录'
+                      }
+                      title={
+                        hasActiveCut || pickCutMode
+                          ? '剪切进行中，暂不可删除'
+                          : selectedDocIds.length > 0
+                            ? `删除选中的 ${selectedDocIds.length} 篇文档（可拖动调整图标位置）`
+                            : canDelete
+                              ? '删除选定的文档或目录（可拖动调整图标位置）'
+                              : isInboxSelected
+                                ? 'inbox 目录不可删除'
+                                : '请先选中可删除的文档或目录'
+                      }
+                      className={`w-[42px] sm:w-[48px] h-[46px] inline-flex items-center justify-center rounded-lg transition-all shrink-0 touch-none select-none ${
+                        isDraggingThis
+                          ? dragCls
+                          : !canDelete
+                            ? 'text-[var(--fei-text-muted)] opacity-30 eink:opacity-45'
+                            : 'text-[var(--fei-text-muted)] hover:bg-[var(--fei-bg-hover)]'
+                      }`}
+                    >
+                      <X className="w-[21px] h-[21px]" strokeWidth={1.8} />
+                    </button>
+                  );
+                }
+
                 if (iconId === 'attach') {
-                  const canAttach = selectedTreeDoc !== null;
+                  const canAttach = !isMultiSelectMode && selectedTreeDoc !== null;
                   const selectedHasAudio = Boolean(
-                    selectedTreeDoc && boundAudioDocIds.has(selectedTreeDoc.id)
+                    !isMultiSelectMode && selectedTreeDoc && boundAudioDocIds.has(selectedTreeDoc.id)
                   );
                   return (
                     <button
@@ -6538,7 +6888,7 @@ export default function App() {
                       onClick={() => {
                         if (suppressToolbarClickRef.current) return;
                         if (!canAttach) {
-                          showToast('请先选一篇文档');
+                          showToast(isMultiSelectMode ? '多选时暂不可附加音频' : '请先选一篇文档');
                           return;
                         }
                         void handleOpenTreeAudioModal();
@@ -6571,6 +6921,7 @@ export default function App() {
                 }
 
                 const canEncrypt = (() => {
+                  if (isMultiSelectMode) return false;
                   if (!activeTarget) return false;
                   if (activeTarget.kind === 'doc') {
                     return docs.some((d) => d.id === activeTarget.id && !d.deleted);
