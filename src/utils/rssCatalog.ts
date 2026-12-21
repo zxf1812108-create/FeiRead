@@ -70,6 +70,7 @@ export const CURATED_RSS_FEEDS: RssFeedSource[] = [
     subtitle: '《时代周刊》深度观点与思想评论',
     frequencyHint: '日更',
     feedUrl: 'https://time.com/section/ideas/',
+    extraUrls: ['https://time.com/tag/ideas/', 'https://time.com/ideas/'],
     strategy: 'time',
   },
 ];
@@ -690,19 +691,28 @@ function parseDateFromTimeUrl(url: string): number {
   return Number.isFinite(d.getTime()) ? d.getTime() : 0;
 }
 
-async function fetchTimeSectionEntries(
-  feed: RssFeedSource,
-  signal?: AbortSignal
-): Promise<{ ok: boolean; entries: RssFeedEntry[]; error?: string }> {
-  const res = await fetchRssRemoteText(feed.feedUrl, signal, feed.lang);
-  if (!res.ok || !res.text) {
-    return { ok: false, entries: [], error: res.error || '无法读取 TIME 栏目页' };
-  }
+function isTimeArticlePathname(pathname: string): boolean {
+  return (
+    /^\/article\/\d{4}\/\d{2}\/\d{2}\/[a-z0-9-]+\/?$/i.test(pathname) ||
+    /^\/\d{6,9}\/[a-z0-9-]+\/?$/i.test(pathname)
+  );
+}
 
+function isLikelyBotChallengeHtml(html: string): boolean {
+  const sample = html.slice(0, 6000);
+  if (/<title[^>]*>\s*(just a moment|attention required|access denied)/i.test(sample)) {
+    return true;
+  }
+  return /cf-challenge|__cf_chl_opt|verify you are human|enable javascript and cookies/i.test(
+    sample
+  );
+}
+
+function parseTimeEntriesFromHtml(html: string): RssFeedEntry[] {
   const seenPaths = new Set<string>();
   const entries: RssFeedEntry[] = [];
 
-  const pushTimeArticleUrl = (rawHref: string, rawTitle?: string) => {
+  const pushTimeArticleUrl = (rawHref: string, rawTitle?: string, rawDateMs = 0) => {
     const trimmed = (rawHref || '').trim();
     if (!trimmed) return;
     let resolvedUrl = trimmed;
@@ -716,50 +726,107 @@ async function fetchTimeSectionEntries(
       return;
     }
     if (!/(^|\.)time\.com$/i.test(u.hostname)) return;
-    if (!/^\/article\/\d{4}\/\d{2}\/\d{2}\/[a-z0-9-]+\/?$/i.test(u.pathname)) return;
+    if (!isTimeArticlePathname(u.pathname)) return;
     const normalizedPath = u.pathname.endsWith('/') ? u.pathname : `${u.pathname}/`;
     if (seenPaths.has(normalizedPath)) return;
     seenPaths.add(normalizedPath);
     const canonicalLink = `https://time.com${normalizedPath}`;
     const cleanedTitle = rawTitle ? cleanPlainLine(rawTitle) : '';
+    const pubDateMs = rawDateMs > 0 ? rawDateMs : parseDateFromTimeUrl(canonicalLink);
     entries.push({
       guid: `time:${normalizedPath}`,
       title: cleanedTitle.length >= 6 ? cleanedTitle : '',
       link: canonicalLink,
-      pubDateMs: parseDateFromTimeUrl(canonicalLink),
+      pubDateMs,
     });
   };
 
-  // Scope strictly to <main> so global nav/trending articles from other TIME sections are excluded
-  const doc = parseHtmlDocument(res.text);
-  const mainEl = doc?.querySelector('main');
-  if (mainEl) {
-    const anchors = Array.from(mainEl.querySelectorAll('a[href*="/article/"]'));
+  const collectFromRoot = (root: ParentNode, skipNav = false) => {
+    const anchors = Array.from(root.querySelectorAll('a[href]'));
     for (const a of anchors) {
+      if (skipNav && a.closest('nav, header, footer')) continue;
       const href = a.getAttribute('href') || '';
       const heading = a.querySelector('h1, h2, h3, h4');
-      pushTimeArticleUrl(href, heading?.textContent || '');
+      let dateMs = 0;
+      const timeEl =
+        a.querySelector('time[datetime]') ||
+        a.closest('article, li')?.querySelector('time[datetime]');
+      if (timeEl) {
+        dateMs = parseDateMs(timeEl.getAttribute('datetime') || '');
+      }
+      pushTimeArticleUrl(href, heading?.textContent || a.textContent || '', dateMs);
+    }
+  };
+
+  // Prefer <main> so global nav/trending articles from other TIME sections are excluded
+  const doc = parseHtmlDocument(html);
+  if (doc) {
+    const mainEl = doc.querySelector('main');
+    if (mainEl) {
+      collectFromRoot(mainEl, false);
+    }
+    if (entries.length === 0) {
+      collectFromRoot(doc.body || doc, true);
     }
   }
 
   if (entries.length === 0) {
-    const mainHtmlMatch = res.text.match(/<main[^>]*>([\s\S]*?)<\/main>/i);
-    const scopeHtml = mainHtmlMatch ? mainHtmlMatch[1] : res.text;
-    const matches = scopeHtml.matchAll(
+    const mainHtmlMatch = html.match(/<main[^>]*>([\s\S]*?)<\/main>/i);
+    const scopeHtml = mainHtmlMatch ? mainHtmlMatch[1] : html;
+    const datedMatches = scopeHtml.matchAll(
       /https:\/\/time\.com\/article\/\d{4}\/\d{2}\/\d{2}\/[a-z0-9-]+\/?/gi
     );
-    for (const m of matches) {
+    for (const m of datedMatches) {
+      pushTimeArticleUrl(m[0]);
+    }
+    const numericMatches = scopeHtml.matchAll(
+      /https:\/\/time\.com\/\d{6,9}\/[a-z0-9-]+\/?/gi
+    );
+    for (const m of numericMatches) {
       pushTimeArticleUrl(m[0]);
     }
   }
 
-  // Sort newest first by URL date while preserving page order for same-day articles
+  // Sort newest first by parsed date while preserving page order for ties / undated entries
   entries.sort((a, b) => (b.pubDateMs || 0) - (a.pubDateMs || 0));
+  return entries;
+}
+
+async function fetchTimeSectionEntries(
+  feed: RssFeedSource,
+  signal?: AbortSignal
+): Promise<{ ok: boolean; entries: RssFeedEntry[]; error?: string }> {
+  const candidateUrls = [feed.feedUrl, ...(feed.extraUrls || [])];
+  let lastError = '无法读取 TIME 栏目页';
+
+  for (const url of candidateUrls) {
+    if (signal?.aborted) {
+      return { ok: false, entries: [], error: '已取消' };
+    }
+    const res = await fetchRssRemoteText(url, signal, feed.lang);
+    if (!res.ok || !res.text) {
+      lastError = res.status
+        ? `TIME 返回 HTTP ${res.status}`
+        : res.error || '无法读取 TIME 栏目页';
+      continue;
+    }
+
+    const entries = parseTimeEntriesFromHtml(res.text);
+    if (entries.length > 0) {
+      return { ok: true, entries };
+    }
+
+    if (isLikelyBotChallengeHtml(res.text)) {
+      lastError = 'TIME 触发反爬验证，暂时无法读取';
+    } else {
+      lastError = '未解析到 TIME Ideas 文章列表';
+    }
+  }
 
   return {
-    ok: entries.length > 0,
-    entries,
-    error: entries.length === 0 ? '未解析到 TIME Ideas 文章列表' : undefined,
+    ok: false,
+    entries: [],
+    error: lastError,
   };
 }
 
@@ -1085,7 +1152,14 @@ export async function extractRssArticleFullText(
               aeon: ['article .article__body', 'article .essay-body', '.article__body', 'article', 'main'],
               quanta: ['article .post__content', '.post__content', '#postBody', 'article', 'main'],
               restofworld: ['article .post-content', '.post-content', '.article-body', 'article', 'main'],
-              time: ['article#article-body', '#article-body', 'article', 'main'],
+              time: [
+                'article#article-body',
+                '#article-body',
+                '[data-testid="article-body"]',
+                '[class*="article-body"]',
+                'article',
+                'main',
+              ],
               'feed-fulltext': ['.available-content', '.body.markup', '.entry-content', '.post-content', 'article', 'main'],
               generic: [
                 '.available-content',
@@ -1104,6 +1178,16 @@ export async function extractRssArticleFullText(
               paragraphs = extractParagraphsFromContainer(container);
             }
           }
+        }
+      }
+
+      if (paragraphs.reduce((s, p) => s + p.length, 0) < 80 && ld?.articleBody) {
+        const bodyLines = ld.articleBody
+          .split(/\n{2,}|\r\n|\n/)
+          .map((line) => cleanPlainLine(line))
+          .filter((p) => p.length > 0 && !isBoilerplateParagraph(p));
+        if (bodyLines.reduce((s, p) => s + p.length, 0) >= 80) {
+          paragraphs = bodyLines;
         }
       }
 

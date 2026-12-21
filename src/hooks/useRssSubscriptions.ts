@@ -435,6 +435,7 @@ export function useRssSubscriptions({
       let totalImported = 0;
       let totalPruned = 0;
       let totalFailedFeeds = 0;
+      let lastFeedError = '';
 
       setSyncStatus({
         syncing: true,
@@ -467,20 +468,24 @@ export function useRssSubscriptions({
           }
           if (!listRes.ok || listRes.entries.length === 0) {
             totalFailedFeeds += 1;
+            if (listRes.error) {
+              lastFeedError = listRes.error.slice(0, 40);
+            }
             continue;
           }
 
           const seenSet = new Set(seenGuidsRef.current[feedId] || []);
           const existingFolder = findFolderForFeed(feed.id, feed.name);
 
-          // Filter entries strictly by per-language configured date range (0 = unlimited)
+          // Filter entries strictly by per-language configured date range (0 = unlimited).
+          // Undated listing entries (pubDateMs <= 0) pass through to article-page date verification.
           const feedRangeDays = getRssFetchRangeDays(settingsRef.current, feed.lang);
           const rangeCutoffMs = getStartOfDaysAgoMs(feedRangeDays, syncStartedAt);
           const unseenEntries = listRes.entries.filter((e) => !seenSet.has(e.guid));
           const inWindowCandidates =
             feedRangeDays <= 0
               ? unseenEntries
-              : unseenEntries.filter((e) => e.pubDateMs >= rangeCutoffMs);
+              : unseenEntries.filter((e) => e.pubDateMs <= 0 || e.pubDateMs >= rangeCutoffMs);
 
           const feedFetchCount = getRssFetchCount(settingsRef.current, feed.lang);
           const feedMaxRetain = getRssMaxRetainCount(settingsRef.current, feed.lang);
@@ -520,8 +525,8 @@ export function useRssSubscriptions({
             }
 
             if (!extracted.ok || !extracted.content) {
-              // Mark paywalled or unextractable stub articles as seen so we don't re-hit them repeatedly
-              if (extracted.skippedReason === 'paywall' || extracted.skippedReason === 'too-short') {
+              // Only permanently mark confirmed paywalled stubs as seen; transient/short extraction failures may recover later
+              if (extracted.skippedReason === 'paywall') {
                 const nextSeen = addSeenRssGuid(seenGuidsRef.current, feedId, entry.guid);
                 persistSeenGuids(nextSeen);
                 seenSet.add(entry.guid);
@@ -632,7 +637,7 @@ export function useRssSubscriptions({
         }
         if (totalImported === 0 && !signal.aborted) {
           if (totalFailedFeeds === targetIds.length) {
-            summaryParts.push('请求失败，请检查网络');
+            summaryParts.push(lastFeedError || '请求失败，请检查网络');
           } else {
             summaryParts.push('已是最新');
           }
@@ -982,6 +987,22 @@ export function useRssSubscriptions({
     [persistSettings]
   );
 
+  const resetRssSeenGuids = useCallback(
+    (feedId: string) => {
+      const feed = getRssFeedById(feedId, settingsRef.current.customFeeds);
+      if (!feed) return;
+      if (!seenGuidsRef.current[feedId]?.length) {
+        onToastRef.current(`${feed.name} 暂无已抓取记录`, 1600);
+        return;
+      }
+      const nextSeen = { ...seenGuidsRef.current };
+      delete nextSeen[feedId];
+      persistSeenGuids(nextSeen);
+      onToastRef.current(`已重置 ${feed.name} 抓取记录`, 1800);
+    },
+    [persistSeenGuids]
+  );
+
   const reorderRssFeeds = useCallback((orderedIds: string[], commit = true) => {
     const nextUpdatedAt = commit
       ? Math.max(Date.now(), (settingsRef.current.updatedAt || 0) + 1)
@@ -1136,6 +1157,7 @@ export function useRssSubscriptions({
     updateRssFetchCount,
     updateRssFetchRangeDays,
     updateRssAutoConvertSimplified,
+    resetRssSeenGuids,
     reorderRssFeeds,
     syncRssNow: async (options?: { silent?: boolean; lang?: RssFeedLang }): Promise<void> => {
       await syncRssFeeds({ silent: options?.silent ?? false, lang: options?.lang });

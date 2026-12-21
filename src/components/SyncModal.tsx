@@ -201,6 +201,7 @@ interface SyncModalProps {
   onChangeRssFetchCount: (lang: RssFeedLang, count: number) => void;
   onChangeRssFetchRangeDays: (lang: RssFeedLang, days: number) => void;
   onChangeRssAutoConvertSimplified: (enabled: boolean) => void;
+  onResetRssSeen: (feedId: string) => void;
   onReorderRssFeeds: (orderedIds: string[], commit?: boolean) => void;
   onSyncRssNow: (lang?: RssFeedLang) => void;
   onCancelRssSync: () => void;
@@ -285,6 +286,7 @@ export const SyncModal: React.FC<SyncModalProps> = ({
   onChangeRssFetchCount,
   onChangeRssFetchRangeDays,
   onChangeRssAutoConvertSimplified,
+  onResetRssSeen,
   onReorderRssFeeds,
   onSyncRssNow,
   onCancelRssSync,
@@ -2266,9 +2268,25 @@ export const SyncModal: React.FC<SyncModalProps> = ({
                                   <span className="text-[11px] text-[var(--fei-text-muted)]">
                                     {feed.frequencyHint}
                                   </span>
+                                  {checked && (
+                                    <button
+                                      type="button"
+                                      onPointerDown={(e) => e.stopPropagation()}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        onResetRssSeen(feed.id);
+                                      }}
+                                      aria-label={`重置 ${feed.name} 抓取记录`}
+                                      title="重置已抓取记录（可重新抓回被跳过或已删文章）"
+                                      className="w-6 h-6 inline-flex items-center justify-center rounded-md text-[var(--fei-text-muted)] hover:text-[var(--fei-text-primary)] hover:bg-[var(--fei-bg-selected)] transition-colors cursor-pointer"
+                                    >
+                                      <RotateCcw className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
                                   {feed.isCustom && (
                                     <button
                                       type="button"
+                                      onPointerDown={(e) => e.stopPropagation()}
                                       onClick={(e) => {
                                         e.stopPropagation();
                                         handleRequestRemoveCustomRss(feed);
@@ -3312,7 +3330,7 @@ export const SyncModal: React.FC<SyncModalProps> = ({
                     回收站为空
                   </div>
                   <p className="text-[12px] leading-relaxed text-[var(--fei-text-muted)] max-w-[260px]">
-                    在目录界面长按文档或目录进入编辑态，点击左侧删除图标即可移入回收站
+                    在目录界面选中文档或目录，点击底部工具栏的删除图标即可移入回收站
                   </p>
                 </div>
               ) : (

@@ -3208,6 +3208,7 @@ export default function App() {
     updateRssFetchCount,
     updateRssFetchRangeDays,
     updateRssAutoConvertSimplified,
+    resetRssSeenGuids,
     reorderRssFeeds,
     syncRssNow,
     refreshRssBatch,
@@ -7263,6 +7264,7 @@ export default function App() {
           onChangeRssFetchCount={updateRssFetchCount}
           onChangeRssFetchRangeDays={updateRssFetchRangeDays}
           onChangeRssAutoConvertSimplified={updateRssAutoConvertSimplified}
+          onResetRssSeen={resetRssSeenGuids}
           onReorderRssFeeds={reorderRssFeeds}
           onSyncRssNow={(lang) => syncRssNow({ lang })}
           onCancelRssSync={cancelRssSync}
