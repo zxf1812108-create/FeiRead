@@ -1088,33 +1088,40 @@ export const MinimalTreeView = forwardRef<MinimalTreeViewHandle, MinimalTreeView
     );
   };
 
+  const showStatusStrip = pickCutMode || Boolean(cutLabel) || cutDocIds.size > 0 || isMultiSelectMode;
+
   return (
-    <div
-      ref={scrollRef}
-      onScroll={handleScroll}
-      onClick={(e) => {
-        if (suppressClickRef.current) return;
-        if (
-          e.target instanceof Element &&
-          e.target.closest('[data-tree-row="true"], button, input, [data-cut-strip="true"]')
-        ) {
-          return;
-        }
-        if (editingItemRef.current) {
-          commitRename(editingItemRef.current);
-        }
-        if (addingFolder) {
-          commitNewFolder();
-        }
-        if (!pickCutMode && !cutItem && activeTarget !== null) {
-          onClearSelection?.();
-        }
-      }}
-      className={`w-full h-full overflow-y-auto overscroll-y-contain bg-[var(--fei-bg)] select-none ${
-        dragging ? 'cursor-grabbing' : ''
-      }`}
-    >
-      <div className="max-w-[760px] mx-auto px-4 sm:px-8 pt-6 pb-10 space-y-1.5">
+    <div className="relative w-full h-full">
+      <div
+        ref={scrollRef}
+        onScroll={handleScroll}
+        onClick={(e) => {
+          if (suppressClickRef.current) return;
+          if (
+            e.target instanceof Element &&
+            e.target.closest('[data-tree-row="true"], button, input, [data-cut-strip="true"]')
+          ) {
+            return;
+          }
+          if (editingItemRef.current) {
+            commitRename(editingItemRef.current);
+          }
+          if (addingFolder) {
+            commitNewFolder();
+          }
+          if (!pickCutMode && !cutItem && activeTarget !== null) {
+            onClearSelection?.();
+          }
+        }}
+        className={`w-full h-full overflow-y-auto overscroll-y-contain bg-[var(--fei-bg)] select-none ${
+          dragging ? 'cursor-grabbing' : ''
+        }`}
+      >
+        <div
+          className={`max-w-[760px] mx-auto px-4 sm:px-8 pt-6 ${
+            showStatusStrip ? 'pb-20' : 'pb-10'
+          } space-y-1.5`}
+        >
         {/* Zero-clutter inline filter strip (shown only when triggered) */}
         {searchOpen && (
           <div
@@ -1168,33 +1175,6 @@ export const MinimalTreeView = forwardRef<MinimalTreeViewHandle, MinimalTreeView
         {isFiltering && !hasAnyFilterResult && (
           <div className="py-12 text-center text-[13.5px] text-[var(--fei-text-muted)]">
             未找到匹配“{searchQuery.trim()}”的文档或目录
-          </div>
-        )}
-
-        {/* Status strip when cutting, picking item to cut, or multi-selecting documents */}
-        {(pickCutMode || cutLabel || cutDocIds.size > 0 || isMultiSelectMode) && (
-          <div
-            data-cut-strip="true"
-            className="mb-3 px-3.5 py-2.5 rounded-lg bg-[var(--fei-bg-subtle)] border border-[var(--fei-border)] flex items-center justify-between gap-3 text-[13px]"
-          >
-            <span className="text-[var(--fei-text-muted)] truncate">
-              {cutDocIds.size > 0
-                ? `已剪切 ${cutDocIds.size} 篇文档 — 点选目标位置后，点击底部插入图标插入其下方`
-                : cutLabel
-                  ? `已剪切 ${cutLabel} — 点选目标位置后，点击底部插入图标插入其下方`
-                  : pickCutMode
-                    ? '请点击要剪切的目录或文章'
-                    : `已选 ${selectedDocIds.size} 篇文档`}
-            </span>
-            <button
-              type="button"
-              onClick={
-                pickCutMode || cutLabel || cutDocIds.size > 0 ? onCancelCut : onCancelMultiSelect
-              }
-              className="text-[var(--fei-text-muted)] hover:text-[var(--fei-text-primary)] shrink-0 whitespace-nowrap transition-colors"
-            >
-              取消
-            </button>
           </div>
         )}
 
@@ -1595,6 +1575,38 @@ export const MinimalTreeView = forwardRef<MinimalTreeViewHandle, MinimalTreeView
                 className="flex-1 h-9 rounded-xl bg-[var(--fei-bg-subtle)] border border-[var(--fei-border-strong)] text-[13px] font-medium text-[var(--fei-text-primary)] hover:bg-[var(--fei-bg-selected)] transition-colors cursor-pointer"
               >
                 确认删除
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      </div>
+
+      {/* Bottom status strip overlay when cutting, picking item to cut, or multi-selecting documents */}
+      {showStatusStrip && (
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 px-4 sm:px-8 pb-3">
+          <div className="max-w-[760px] mx-auto">
+            <div
+              data-cut-strip="true"
+              className="pointer-events-auto px-3.5 py-2.5 rounded-lg bg-[var(--fei-bg-surface)] border border-[var(--fei-border)] eink:border-[var(--fei-border-strong)] shadow-sm eink:shadow-none flex items-center justify-between gap-3 text-[13px]"
+            >
+              <span className="text-[var(--fei-text-muted)] truncate">
+                {cutDocIds.size > 0
+                  ? `已剪切 ${cutDocIds.size} 篇文档 — 点选目标位置后，点击底部插入图标插入其下方`
+                  : cutLabel
+                    ? `已剪切 ${cutLabel} — 点选目标位置后，点击底部插入图标插入其下方`
+                    : pickCutMode
+                      ? '请点击要剪切的目录或文章'
+                      : `已选 ${selectedDocIds.size} 篇文档`}
+              </span>
+              <button
+                type="button"
+                onClick={
+                  pickCutMode || cutLabel || cutDocIds.size > 0 ? onCancelCut : onCancelMultiSelect
+                }
+                className="text-[var(--fei-text-muted)] hover:text-[var(--fei-text-primary)] shrink-0 whitespace-nowrap transition-colors cursor-pointer"
+              >
+                取消
               </button>
             </div>
           </div>
