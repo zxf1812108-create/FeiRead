@@ -2317,6 +2317,7 @@ export default function App() {
 
   const handleOpenDoc = (docId: string) => {
     const reqId = ++openDocReqIdRef.current;
+    flushPendingCompletedDocsRef.current?.(docId);
 
     const finishOpen = () => {
       if (openDocReqIdRef.current !== reqId) return;
@@ -2630,14 +2631,35 @@ export default function App() {
     setDismissedConflictKeys((prev) => ({ ...prev, [doc.id]: key }));
   };
 
+  const pendingCompletedDocIdsRef = useRef<Set<string>>(new Set());
+  const completeAndSyncRssDocRef = useRef<((docId: string) => boolean) | null>(null);
+  const completeAndSyncPodcastDocRef = useRef<((docId: string) => boolean) | null>(null);
+
+  const flushPendingCompletedDocs = (excludeDocId?: string) => {
+    const pending = pendingCompletedDocIdsRef.current;
+    if (pending.size === 0) return;
+    const ids = Array.from(pending);
+    for (const id of ids) {
+      pending.delete(id);
+      if (id === excludeDocId) continue;
+      const handledByRss = completeAndSyncRssDocRef.current?.(id) ?? false;
+      if (!handledByRss) {
+        completeAndSyncPodcastDocRef.current?.(id);
+      }
+    }
+  };
+  const flushPendingCompletedDocsRef = useRef(flushPendingCompletedDocs);
+  flushPendingCompletedDocsRef.current = flushPendingCompletedDocs;
+
   const handleExitDocToTree = () => {
     if (autoProgressDebounceTimerRef.current !== null) {
       window.clearTimeout(autoProgressDebounceTimerRef.current);
       autoProgressDebounceTimerRef.current = null;
     }
-    if (mainView === 'doc' && selectedDoc && docViewRef.current) {
+    const exitingDocId = mainView === 'doc' && selectedDoc ? selectedDoc.id : null;
+    if (exitingDocId && docViewRef.current) {
       const captured = docViewRef.current.flushAndCaptureViewState();
-      handleUpdateDocViewState(selectedDoc.id, captured, false);
+      handleUpdateDocViewState(exitingDocId, captured, false);
     }
     mdictLookupReqRef.current++;
     setMdictLookupPending(false);
@@ -2647,6 +2669,14 @@ export default function App() {
     forceDisableWhistle();
     forceStopAudio();
     setMainView('tree');
+    // Defer completed must-read doc cleanup until user opens another doc or leaves app,
+    // so they have time to move a finished article to another folder to keep it.
+    if (exitingDocId) {
+      const exitingDoc = docsRef.current.find((d) => d.id === exitingDocId && !d.deleted);
+      if (exitingDoc?.completedAt) {
+        pendingCompletedDocIdsRef.current.add(exitingDocId);
+      }
+    }
     if (autoProgressDirtyRef.current || autoCatalogDirtyRef.current) {
       void runSilentAutoSyncRef.current({ bypassThrottle: true });
     }
@@ -3178,12 +3208,14 @@ export default function App() {
     reorderPodcasts,
     syncPodcastsNow,
     refreshPodcastBatch,
+    completeAndSyncPodcastDoc,
     cancelPodcastSync,
     applySyncedPodcastSettings,
   } = usePodcastSubscriptions({
     folders,
     docs,
     activeDocId: mainView === 'doc' ? selectedDocId : null,
+    deferredCompletedDocIdsRef: pendingCompletedDocIdsRef,
     onEnsureFolder: ensureManagedSubscriptionFolder,
     onImportPodcastDoc: async ({ title, content, folderId, fixedId }) => {
       const ids = await handleImportDocs([{ title, content, folderId, format: 'txt', fixedId }]);
@@ -3231,12 +3263,14 @@ export default function App() {
     reorderRssFeeds,
     syncRssNow,
     refreshRssBatch,
+    completeAndSyncRssDoc,
     cancelRssSync,
     applySyncedRssSettings,
   } = useRssSubscriptions({
     folders,
     docs,
     activeDocId: mainView === 'doc' ? selectedDocId : null,
+    deferredCompletedDocIdsRef: pendingCompletedDocIdsRef,
     startupReady: docBodiesHydrated,
     onEnsureFolder: ensureManagedSubscriptionFolder,
     onImportRssDoc: async ({ title, content, folderId, fixedId }) => {
@@ -3249,6 +3283,19 @@ export default function App() {
     onSettingsChanged: () => markAutoCatalogDirty(),
   });
   allRssFolderIdsRef.current = allRssFolderIds;
+  completeAndSyncPodcastDocRef.current = completeAndSyncPodcastDoc;
+  completeAndSyncRssDocRef.current = completeAndSyncRssDoc;
+
+  useEffect(() => {
+    const onHiddenFlushCompleted = () => {
+      if (document.visibilityState === 'hidden') {
+        const activeId = mainViewRef.current === 'doc' ? (selectedDocIdRef.current ?? undefined) : undefined;
+        flushPendingCompletedDocsRef.current(activeId);
+      }
+    };
+    document.addEventListener('visibilitychange', onHiddenFlushCompleted);
+    return () => document.removeEventListener('visibilitychange', onHiddenFlushCompleted);
+  }, []);
   customRssFeedsRef.current = rssSettings.customFeeds;
   const rssSettingsRef = useRef(rssSettings);
   rssSettingsRef.current = rssSettings;

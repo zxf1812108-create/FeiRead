@@ -76,6 +76,7 @@ interface UsePodcastSubscriptionsOptions {
   folders: FolderNode[];
   docs: ArticleDoc[];
   activeDocId: string | null;
+  deferredCompletedDocIdsRef?: { current: Set<string> };
   onEnsureFolder: (
     folderName: string,
     preferredFolderId?: string,
@@ -119,6 +120,7 @@ export function usePodcastSubscriptions({
   folders,
   docs,
   activeDocId,
+  deferredCompletedDocIdsRef,
   onEnsureFolder,
   onImportPodcastDoc,
   onTrashDocs,
@@ -148,6 +150,8 @@ export function usePodcastSubscriptions({
   docsRef.current = docs;
   const activeDocIdRef = useRef(activeDocId);
   activeDocIdRef.current = activeDocId;
+  const deferredRef = useRef(deferredCompletedDocIdsRef);
+  deferredRef.current = deferredCompletedDocIdsRef;
   const onEnsureFolderRef = useRef(onEnsureFolder);
   onEnsureFolderRef.current = onEnsureFolder;
   const onImportPodcastDocRef = useRef(onImportPodcastDoc);
@@ -313,6 +317,7 @@ export function usePodcastSubscriptions({
         const belongsToPodcast =
           (rec && rec.podcastId === podcastId) || (!rec && doc.id.startsWith('doc_pod_'));
         if (!belongsToPodcast) continue;
+        if (deferredRef.current?.current.has(doc.id)) continue;
         if (isPodcastDocProtectedFromRetention(doc, activeDocIdRef.current)) continue;
         toClear.push({
           docId: doc.id,
@@ -696,8 +701,8 @@ export function usePodcastSubscriptions({
           }
 
           const maxRetain = settingsRef.current.maxRetainCount;
-          const isBatchEnabled = settingsRef.current.batchRefreshIds.includes(podcastId);
-          const holdUnreadWhenFull = !options?.isBatchRefresh && isBatchEnabled && maxRetain > 0;
+          // All columns hold unread docs when reaching maxRetain during auto-sync (only batch refresh clears first)
+          const holdUnreadWhenFull = !options?.isBatchRefresh && maxRetain > 0;
           let remainingSlots = Number.POSITIVE_INFINITY;
 
           if (holdUnreadWhenFull && existingPodFolder) {
@@ -1217,6 +1222,60 @@ export function usePodcastSubscriptions({
     [cleanupManagedAudioForDoc, findFolderForPodcast, persistManaged, persistSeenGuids, syncSubscriptions]
   );
 
+  const completeAndSyncPodcastDoc = useCallback(
+    (docId: string): boolean => {
+      const doc = docsRef.current.find((d) => d.id === docId && !d.deleted);
+      if (!doc || !doc.completedAt) return false;
+      const hasActiveNotes = Array.isArray(doc.notes) && doc.notes.some((n) => !n.deleted);
+      if (hasActiveNotes) return false;
+
+      const rec = managedRef.current[docId];
+      let podcastId: string | null = rec?.podcastId ?? null;
+      if (!podcastId && doc.id.startsWith('doc_pod_')) {
+        const matchedPod = CURATED_PODCASTS.find((p) => {
+          const folder = findFolderForPodcast(p.id, p.name);
+          return folder?.id === doc.folderId;
+        });
+        podcastId = matchedPod?.id ?? null;
+      }
+      if (!podcastId) return false;
+
+      const podcast = getCuratedPodcastById(podcastId);
+      if (!podcast || !settingsRef.current.subscribedIds.includes(podcastId)) return false;
+      // Preserve episodes that the user moved out of the subscription folder
+      const targetFolder = findFolderForPodcast(podcast.id, podcast.name);
+      if (!targetFolder || doc.folderId !== targetFolder.id) return false;
+      // Only must-read columns (batch refresh switch OFF) auto-delete and trigger refill
+      if (settingsRef.current.batchRefreshIds.includes(podcastId)) return false;
+      if (!settingsRef.current.autoClearCompleted) return false;
+
+      if (rec) {
+        const nextSeen = addSeenPodcastGuid(
+          seenGuidsRef.current,
+          rec.podcastId || podcastId,
+          rec.episodeGuid
+        );
+        const nextManaged = { ...managedRef.current };
+        delete nextManaged[docId];
+        persistSeenGuids(nextSeen);
+        persistManaged(nextManaged);
+      }
+
+      onTrashDocsRef.current([docId]);
+
+      const shouldSync = !runningRef.current;
+
+      void (async () => {
+        await cleanupManagedAudioForDoc(docId, rec);
+        if (shouldSync) {
+          void syncSubscriptions({ podcastIds: [podcastId], silent: true });
+        }
+      })();
+      return true;
+    },
+    [cleanupManagedAudioForDoc, findFolderForPodcast, persistManaged, persistSeenGuids, syncSubscriptions]
+  );
+
   const togglePodcastSubscription = useCallback(
     (podcastId: string, enabled: boolean) => {
       const cur = settingsRef.current;
@@ -1636,6 +1695,7 @@ export function usePodcastSubscriptions({
     syncPodcastsNow: (options?: { silent?: boolean }) =>
       syncSubscriptions({ silent: options?.silent ?? false }),
     refreshPodcastBatch,
+    completeAndSyncPodcastDoc,
     cancelPodcastSync: cancelSync,
     applySyncedPodcastSettings,
   };

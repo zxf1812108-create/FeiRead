@@ -51,6 +51,7 @@ interface UseRssSubscriptionsOptions {
   folders: FolderNode[];
   docs: ArticleDoc[];
   activeDocId: string | null;
+  deferredCompletedDocIdsRef?: { current: Set<string> };
   startupReady?: boolean;
   onEnsureFolder: (
     folderName: string,
@@ -84,6 +85,7 @@ export function useRssSubscriptions({
   folders,
   docs,
   activeDocId,
+  deferredCompletedDocIdsRef,
   startupReady = true,
   onEnsureFolder,
   onImportRssDoc,
@@ -113,6 +115,8 @@ export function useRssSubscriptions({
   docsRef.current = docs;
   const activeDocIdRef = useRef(activeDocId);
   activeDocIdRef.current = activeDocId;
+  const deferredRef = useRef(deferredCompletedDocIdsRef);
+  deferredRef.current = deferredCompletedDocIdsRef;
   const onEnsureFolderRef = useRef(onEnsureFolder);
   onEnsureFolderRef.current = onEnsureFolder;
   const onImportRssDocRef = useRef(onImportRssDoc);
@@ -301,6 +305,7 @@ export function useRssSubscriptions({
         const belongsToFeed =
           (rec && rec.feedId === feedId) || (!rec && doc.id.startsWith('doc_rss_'));
         if (!belongsToFeed) continue;
+        if (deferredRef.current?.current.has(doc.id)) continue;
         if (isRssDocProtectedFromRetention(doc, activeDocIdRef.current)) continue;
         toClear.push({ docId: doc.id, rec: rec && rec.feedId === feedId ? rec : undefined });
       }
@@ -517,9 +522,8 @@ export function useRssSubscriptions({
 
           const feedFetchCount = getRssFetchCount(settingsRef.current, feed.lang);
           const feedMaxRetain = getRssMaxRetainCount(settingsRef.current, feed.lang);
-          const isBatchEnabled = settingsRef.current.batchRefreshIds.includes(feedId);
-          const holdUnreadWhenFull =
-            !options?.isBatchRefresh && isBatchEnabled && feedMaxRetain > 0;
+          // All columns hold unread docs when reaching maxRetain during auto-sync (only batch refresh clears first)
+          const holdUnreadWhenFull = !options?.isBatchRefresh && feedMaxRetain > 0;
           let remainingSlots = Number.POSITIVE_INFINITY;
 
           if (holdUnreadWhenFull && existingFolder) {
@@ -843,6 +847,61 @@ export function useRssSubscriptions({
       } finally {
         setRefreshingRssFeedId((prev) => (prev === feedId ? null : prev));
       }
+    },
+    [findFolderForFeed, persistManaged, persistSeenGuids, syncRssFeeds]
+  );
+
+  const completeAndSyncRssDoc = useCallback(
+    (docId: string): boolean => {
+      const doc = docsRef.current.find((d) => d.id === docId && !d.deleted);
+      if (!doc || !doc.completedAt) return false;
+      const hasActiveNotes = Array.isArray(doc.notes) && doc.notes.some((n) => !n.deleted);
+      if (hasActiveNotes) return false;
+
+      const rec = managedRef.current[docId];
+      let feedId: string | null = rec?.feedId ?? null;
+      if (!feedId && doc.id.startsWith('doc_rss_')) {
+        const allFeeds = getAllRssFeeds(settingsRef.current.customFeeds);
+        const matchedFeed = allFeeds.find((f) => {
+          const folder = findFolderForFeed(f.id, f.name);
+          return folder?.id === doc.folderId;
+        });
+        feedId = matchedFeed?.id ?? null;
+      }
+      if (!feedId) return false;
+
+      const feed = getRssFeedById(feedId, settingsRef.current.customFeeds);
+      if (!feed || !settingsRef.current.subscribedIds.includes(feedId)) return false;
+      // Preserve articles that the user moved out of the subscription folder
+      const targetFolder = findFolderForFeed(feed.id, feed.name);
+      if (!targetFolder || doc.folderId !== targetFolder.id) return false;
+      // Only must-read columns (batch refresh switch OFF) auto-delete and trigger refill
+      if (settingsRef.current.batchRefreshIds.includes(feedId)) return false;
+
+      const autoClearEnabled =
+        feed.lang === 'en'
+          ? settingsRef.current.autoClearCompletedEn
+          : settingsRef.current.autoClearCompletedZh;
+      if (!autoClearEnabled) return false;
+
+      if (rec) {
+        const nextSeen = addSeenRssGuid(
+          seenGuidsRef.current,
+          rec.feedId || feedId,
+          rec.articleGuid
+        );
+        const nextManaged = { ...managedRef.current };
+        delete nextManaged[docId];
+        persistSeenGuids(nextSeen);
+        persistManaged(nextManaged);
+      }
+
+      onTrashDocsRef.current([docId]);
+
+      if (!runningRef.current) {
+        void syncRssFeeds({ feedIds: [feedId], silent: true });
+      }
+      return true;
     },
     [findFolderForFeed, persistManaged, persistSeenGuids, syncRssFeeds]
   );
@@ -1284,6 +1343,7 @@ export function useRssSubscriptions({
       await syncRssFeeds({ silent: options?.silent ?? false, lang: options?.lang });
     },
     refreshRssBatch,
+    completeAndSyncRssDoc,
     cancelRssSync,
     applySyncedRssSettings,
   };

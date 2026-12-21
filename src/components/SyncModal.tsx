@@ -2079,7 +2079,7 @@ export const SyncModal: React.FC<SyncModalProps> = ({
                   </section>
 
                   <p className="px-0.5 text-[11px] leading-relaxed text-[var(--fei-text-muted)]">
-                    长按播客行拖动可调整顺序；取消勾选将停止更新并清理对应目录（收藏、笔记与手动文档会保留）。
+                    未开启「换一批」为必读栏目（满上限不删未读；读完返回目录先保留方便移走，下次打开其他文档或切回后台时自动清理并补货）；开启后为浏览栏目（可手动换批）。长按播客行拖动可调整顺序；取消勾选将停止更新并清理对应目录（已加书签与手动文档会保留）。
                   </p>
                 </>
               )}
@@ -2517,7 +2517,7 @@ export const SyncModal: React.FC<SyncModalProps> = ({
                   </section>
 
                   <p className="px-0.5 text-[11px] leading-relaxed text-[var(--fei-text-muted)]">
-                    长按 RSS 行拖动可调整顺序；每个 RSS 在目录中以独立文件夹呈现，取消勾选将清理对应目录（收藏、笔记与手动文档会保留）。
+                    未开启「换一批」为必读栏目（满上限不删未读；读完返回目录先保留方便移走，下次打开其他文档或切回后台时自动清理并补货）；开启后为浏览栏目（先清空再按抓取范围换一批）。长按 RSS 行拖动可调整顺序；取消勾选将清理对应目录（已加书签与手动文档会保留）。
                   </p>
                 </>
               )}
