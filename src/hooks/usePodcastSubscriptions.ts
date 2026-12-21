@@ -26,6 +26,7 @@ import {
 } from '../utils/podcastCatalog';
 import {
   addSeenPodcastGuid,
+  clampPodcastFetchRangeDays,
   isPodcastDocProtectedFromRetention,
   loadLatestPodcastPubDateMap,
   loadManagedPodcastEpisodes,
@@ -46,7 +47,7 @@ import {
   saveSeenPodcastGuids,
   upsertPendingPodcastTranscript,
 } from '../utils/podcastSubscriptions';
-import { getLocalDateKey } from '../utils/rssCatalog';
+import { getLocalDateKey, getStartOfDaysAgoMs } from '../utils/rssCatalog';
 import { sha256Hex } from '../utils/textParser';
 
 const AUTO_CHECK_COOLDOWN_MS = 6 * 60 * 60 * 1000; // 6 hours (or immediately on a new local calendar day)
@@ -735,14 +736,20 @@ export function usePodcastSubscriptions({
             Object.keys(pendingForPodcast).filter((g) => !seenSet.has(g))
           );
 
+          const syncStartedAt = Date.now();
+          const podcastRangeDays = clampPodcastFetchRangeDays(
+            settingsRef.current.fetchRangeDays,
+            7
+          );
+          const rangeCutoffMs = getStartOfDaysAgoMs(podcastRangeDays, syncStartedAt);
           const activeFetchCount = settingsRef.current.fetchCount;
           const maxNewCount = holdUnreadWhenFull
             ? Math.min(activeFetchCount, remainingSlots)
             : activeFetchCount;
-          const fetchLimit = Math.max(
-            activeFetchCount * 3,
-            remainingPendingGuids.size > 0 ? 20 : 12
-          );
+          const fetchLimit =
+            podcastRangeDays <= 0 || podcastRangeDays >= 30 || options?.isBatchRefresh
+              ? Math.max(activeFetchCount * 6, 60)
+              : Math.max(activeFetchCount * 3, remainingPendingGuids.size > 0 ? 20 : 12);
           const feedRes = await fetchCuratedPodcastEpisodes(podcast, fetchLimit, signal);
           if (signal.aborted || !settingsRef.current.subscribedIds.includes(podcastId)) {
             continue;
@@ -752,22 +759,7 @@ export function usePodcastSubscriptions({
             continue;
           }
 
-          // Compute high-water mark: newest pubDateMs ever downloaded for this podcast
-          let prevWatermarkMs = latestPubDateRef.current[podcastId] || 0;
-          for (const rec of Object.values(managedRef.current)) {
-            if (rec.podcastId === podcastId && rec.pubDateMs > prevWatermarkMs) {
-              prevWatermarkMs = rec.pubDateMs;
-            }
-          }
-          // Persist backfilled high-water mark for already-downloaded podcasts
-          if (prevWatermarkMs > (latestPubDateRef.current[podcastId] || 0)) {
-            persistLatestPubDates({
-              ...latestPubDateRef.current,
-              [podcastId]: prevWatermarkMs,
-            });
-          }
-
-          let maxImportedPubMs = prevWatermarkMs;
+          let maxImportedPubMs = latestPubDateRef.current[podcastId] || 0;
           let importedNewCount = 0;
           let importedPendingCount = 0;
           const maxPendingImportsPerSync = holdUnreadWhenFull
@@ -807,9 +799,12 @@ export function usePodcastSubscriptions({
                 );
               }
               remainingPendingGuids.delete(ep.guid);
-              if (!hasValidEpPub && prevWatermarkMs > 0 && remainingPendingGuids.size === 0) {
-                break;
-              }
+              continue;
+            }
+
+            // Filter by configured fetchRangeDays (0 = unlimited).
+            // Pending transcript retries (7-day TTL) and undated entries pass through.
+            if (!isPendingRetry && podcastRangeDays > 0 && hasValidEpPub && parsedEpPubMs < rangeCutoffMs) {
               continue;
             }
 
@@ -839,14 +834,6 @@ export function usePodcastSubscriptions({
               }
               remainingPendingGuids.delete(ep.guid);
               continue;
-            }
-
-            if (!isPendingRetry && !options?.isBatchRefresh && prevWatermarkMs > 0) {
-              // Subsequent updates: ONLY download new episodes strictly newer than the latest ever downloaded
-              // (Pending retries within 7 days and explicit batch refresh bypass this watermark)
-              if (hasValidEpPub && parsedEpPubMs <= prevWatermarkMs) {
-                continue;
-              }
             }
 
             setSyncStatus((prev) => ({
@@ -1460,6 +1447,20 @@ export function usePodcastSubscriptions({
     [persistSettings]
   );
 
+  const updateFetchRangeDays = useCallback(
+    (nextDays: number) => {
+      const safeDays = clampPodcastFetchRangeDays(nextDays, 7);
+      persistSettings(
+        {
+          ...settingsRef.current,
+          fetchRangeDays: safeDays,
+        },
+        true
+      );
+    },
+    [persistSettings]
+  );
+
   const updateMaxRetainCount = useCallback(
     (nextMaxRetain: number) => {
       const cur = settingsRef.current;
@@ -1774,6 +1775,7 @@ export function usePodcastSubscriptions({
     refreshingPodcastId,
     getPodcastUnsubscribeImpact,
     togglePodcastSubscription,
+    updatePodcastFetchRangeDays: updateFetchRangeDays,
     updatePodcastFetchCount: updateFetchCount,
     updatePodcastMaxRetainCount: updateMaxRetainCount,
     updatePodcastWifiOnlyAudio: updateWifiOnlyAudio,

@@ -3208,6 +3208,7 @@ export default function App() {
     refreshingPodcastId,
     getPodcastUnsubscribeImpact,
     togglePodcastSubscription,
+    updatePodcastFetchRangeDays,
     updatePodcastFetchCount,
     updatePodcastMaxRetainCount,
     updatePodcastWifiOnlyAudio,
@@ -7327,6 +7328,7 @@ export default function App() {
           syncedDocCountByPodcast={syncedDocCountByPodcast}
           getPodcastUnsubscribeImpact={getPodcastUnsubscribeImpact}
           onTogglePodcast={togglePodcastSubscription}
+          onChangePodcastFetchRangeDays={updatePodcastFetchRangeDays}
           onChangePodcastFetchCount={updatePodcastFetchCount}
           onChangePodcastMaxRetainCount={updatePodcastMaxRetainCount}
           onChangePodcastWifiOnly={updatePodcastWifiOnlyAudio}

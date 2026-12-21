@@ -65,6 +65,7 @@ import { CuratedPodcastInfo } from '../utils/podcastCatalog';
 import {
   getOrderedCuratedPodcasts,
   PODCAST_FETCH_COUNT_OPTIONS,
+  PODCAST_FETCH_RANGE_DAYS_OPTIONS,
   PODCAST_MAX_RETAIN_OPTIONS,
   PodcastSubscriptionSettings,
 } from '../utils/podcastSubscriptions';
@@ -181,6 +182,7 @@ interface SyncModalProps {
   syncedDocCountByPodcast: Record<string, number>;
   getPodcastUnsubscribeImpact: (podcastId: string) => PodcastUnsubscribeImpact;
   onTogglePodcast: (podcastId: string, enabled: boolean) => void;
+  onChangePodcastFetchRangeDays: (days: number) => void;
   onChangePodcastFetchCount: (count: number) => void;
   onChangePodcastMaxRetainCount: (count: number) => void;
   onChangePodcastWifiOnly: (wifiOnly: boolean) => void;
@@ -273,6 +275,7 @@ export const SyncModal: React.FC<SyncModalProps> = ({
   syncedDocCountByPodcast,
   getPodcastUnsubscribeImpact,
   onTogglePodcast,
+  onChangePodcastFetchRangeDays,
   onChangePodcastFetchCount,
   onChangePodcastMaxRetainCount,
   onChangePodcastWifiOnly,
@@ -1846,6 +1849,40 @@ export const SyncModal: React.FC<SyncModalProps> = ({
                 <>
                   <section className="space-y-2">
                     <div className="rounded-xl bg-[var(--fei-bg-subtle)] border border-[var(--fei-border)] divide-y divide-[var(--fei-border)] overflow-hidden">
+                      {/* 抓取范围 */}
+                      <div className="px-3.5 py-2.5 flex items-center justify-between gap-2">
+                        <span className="text-[13px] font-medium text-[var(--fei-text-primary)] shrink-0">
+                          抓取范围
+                        </span>
+                        <div className="inline-flex items-center rounded-lg border border-[var(--fei-border)] bg-[var(--fei-bg)] p-0.5 gap-0.5">
+                          {PODCAST_FETCH_RANGE_DAYS_OPTIONS.map((days) => {
+                            const active = podcastSettings.fetchRangeDays === days;
+                            const label =
+                              days === 0
+                                ? '不限'
+                                : days === 7
+                                  ? '近一周'
+                                  : days === 30
+                                    ? '近一月'
+                                    : `近 ${days} 天`;
+                            return (
+                              <button
+                                key={days}
+                                type="button"
+                                onClick={() => onChangePodcastFetchRangeDays(days)}
+                                className={`px-2 py-1 rounded-md text-[11.5px] transition-colors cursor-pointer ${
+                                  active
+                                    ? 'bg-[var(--fei-text-primary)] text-[var(--fei-bg)] font-medium'
+                                    : 'text-[var(--fei-text-secondary)] hover:text-[var(--fei-text-primary)]'
+                                }`}
+                              >
+                                {label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
                       {/* 每次抓取最近几期 */}
                       <div className="px-3.5 py-2.5 flex items-center justify-between gap-2">
                         <span className="text-[13px] font-medium text-[var(--fei-text-primary)] shrink-0">

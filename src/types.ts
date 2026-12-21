@@ -175,6 +175,7 @@ export interface SyncedPodcastSubscriptions {
   subscribedIds: string[];
   podcastOrder: string[];
   podcastOrderCustomized?: boolean;
+  fetchRangeDays?: number;
   fetchCount: number;
   maxRetainCount: number;
   wifiOnlyAudio: boolean;

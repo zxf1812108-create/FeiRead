@@ -1,6 +1,7 @@
 import { ArticleDoc } from '../types';
 import { CURATED_PODCASTS, CuratedPodcastInfo } from './podcastCatalog';
 
+export const PODCAST_FETCH_RANGE_DAYS_OPTIONS = [3, 7, 30, 0] as const; // 0 = 不限
 export const PODCAST_FETCH_COUNT_OPTIONS = [1, 3, 5, 10] as const;
 export const PODCAST_MAX_RETAIN_OPTIONS = [3, 6, 10, 20, 0] as const; // 0 = 不限
 
@@ -30,6 +31,7 @@ export interface PodcastSubscriptionSettings {
   subscribedIds: string[];
   podcastOrder: string[];
   podcastOrderCustomized?: boolean;
+  fetchRangeDays: number; // default 7, 0 = unlimited
   fetchCount: number; // default 1
   maxRetainCount: number; // default 3, 0 = unlimited; when > 0, always >= fetchCount
   wifiOnlyAudio: boolean;
@@ -72,6 +74,7 @@ export const DEFAULT_PODCAST_SETTINGS: PodcastSubscriptionSettings = {
   subscribedIds: [],
   podcastOrder: [...DEFAULT_PODCAST_ORDER],
   podcastOrderCustomized: false,
+  fetchRangeDays: 7,
   fetchCount: 1,
   maxRetainCount: 3,
   wifiOnlyAudio: false,
@@ -118,6 +121,15 @@ export function getOrderedCuratedPodcasts(order: string[] | undefined): CuratedP
   return out;
 }
 
+export function clampPodcastFetchRangeDays(rawValue: unknown, fallback: number): number {
+  if (typeof rawValue !== 'number' || !Number.isFinite(rawValue)) return fallback;
+  const rounded = Math.round(rawValue);
+  if (rounded <= 0) return 0;
+  return (PODCAST_FETCH_RANGE_DAYS_OPTIONS as readonly number[]).includes(rounded)
+    ? rounded
+    : fallback;
+}
+
 export function normalizePodcastSettings(
   raw: Partial<PodcastSubscriptionSettings> | null | undefined
 ): PodcastSubscriptionSettings {
@@ -157,6 +169,10 @@ export function normalizePodcastSettings(
         Array.isArray(raw?.podcastOrder) &&
         !isSameIdOrder(podcastOrder, DEFAULT_PODCAST_ORDER))
   );
+  const fetchRangeDays = clampPodcastFetchRangeDays(
+    raw?.fetchRangeDays,
+    DEFAULT_PODCAST_SETTINGS.fetchRangeDays
+  );
   const rawFetch = typeof raw?.fetchCount === 'number' && Number.isFinite(raw.fetchCount)
     ? Math.round(raw.fetchCount)
     : DEFAULT_PODCAST_SETTINGS.fetchCount;
@@ -191,6 +207,7 @@ export function normalizePodcastSettings(
   const hasExistingCustomization =
     subscribedIds.length > 0 ||
     podcastOrderCustomized ||
+    fetchRangeDays !== DEFAULT_PODCAST_SETTINGS.fetchRangeDays ||
     fetchCount !== DEFAULT_PODCAST_SETTINGS.fetchCount ||
     maxRetainCount !== DEFAULT_PODCAST_SETTINGS.maxRetainCount ||
     wifiOnlyAudio !== DEFAULT_PODCAST_SETTINGS.wifiOnlyAudio ||
@@ -201,6 +218,7 @@ export function normalizePodcastSettings(
     subscribedIds,
     podcastOrder,
     podcastOrderCustomized,
+    fetchRangeDays,
     fetchCount,
     maxRetainCount,
     wifiOnlyAudio,
