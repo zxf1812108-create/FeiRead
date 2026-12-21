@@ -695,6 +695,26 @@ export function usePodcastSubscriptions({
             totalPruned += clearedCompletedIds.size;
           }
 
+          const maxRetain = settingsRef.current.maxRetainCount;
+          const isBatchEnabled = settingsRef.current.batchRefreshIds.includes(podcastId);
+          const holdUnreadWhenFull = !options?.isBatchRefresh && isBatchEnabled && maxRetain > 0;
+          let remainingSlots = Number.POSITIVE_INFINITY;
+
+          if (holdUnreadWhenFull && existingPodFolder) {
+            let liveManagedCount = 0;
+            for (const doc of docsRef.current) {
+              if (doc.deleted || doc.folderId !== existingPodFolder.id) continue;
+              if (clearedCompletedIds.has(doc.id)) continue;
+              const isManagedPodDoc =
+                Boolean(managedRef.current[doc.id]) || doc.id.startsWith('doc_pod_');
+              if (isManagedPodDoc) liveManagedCount += 1;
+            }
+            remainingSlots = Math.max(0, maxRetain - liveManagedCount);
+            if (remainingSlots <= 0) {
+              continue;
+            }
+          }
+
           const seenSet = new Set(seenGuidsRef.current[podcastId] || []);
           const pendingForPodcast = pendingTranscriptsRef.current[podcastId] || {};
           const remainingPendingGuids = new Set(
@@ -702,6 +722,9 @@ export function usePodcastSubscriptions({
           );
 
           const activeFetchCount = settingsRef.current.fetchCount;
+          const maxNewCount = holdUnreadWhenFull
+            ? Math.min(activeFetchCount, remainingSlots)
+            : activeFetchCount;
           const fetchLimit = Math.max(
             activeFetchCount * 3,
             remainingPendingGuids.size > 0 ? 20 : 12
@@ -733,16 +756,21 @@ export function usePodcastSubscriptions({
           let maxImportedPubMs = prevWatermarkMs;
           let importedNewCount = 0;
           let importedPendingCount = 0;
-          const maxPendingImportsPerSync = Math.max(activeFetchCount, 5);
+          const maxPendingImportsPerSync = holdUnreadWhenFull
+            ? Math.min(Math.max(activeFetchCount, 5), remainingSlots)
+            : Math.max(activeFetchCount, 5);
           const newlyImportedDocIds = new Set<string>();
           let folderNode: FolderNode | null = null;
 
           for (const ep of feedRes.episodes) {
             if (signal.aborted) break;
             if (!settingsRef.current.subscribedIds.includes(podcastId)) break;
+            if (holdUnreadWhenFull && importedNewCount + importedPendingCount >= remainingSlots) {
+              break;
+            }
 
             const isPendingRetry = remainingPendingGuids.has(ep.guid);
-            const reachedNewLimit = importedNewCount >= settingsRef.current.fetchCount;
+            const reachedNewLimit = importedNewCount >= maxNewCount;
             const reachedPendingLimit = importedPendingCount >= maxPendingImportsPerSync;
             if (reachedNewLimit && (remainingPendingGuids.size === 0 || reachedPendingLimit)) {
               break;
@@ -957,8 +985,8 @@ export function usePodcastSubscriptions({
             }
           }
 
-          // Apply retention policy for this subscribed podcast
-          if (!signal.aborted && settingsRef.current.subscribedIds.includes(podcastId)) {
+          // Apply retention policy for this subscribed podcast (unless batch-refresh holds unread docs when full)
+          if (!holdUnreadWhenFull && !signal.aborted && settingsRef.current.subscribedIds.includes(podcastId)) {
             const pruned = await applyRetentionForPodcast(
               podcastId,
               settingsRef.current.maxRetainCount,
@@ -1122,7 +1150,9 @@ export function usePodcastSubscriptions({
       }
 
       const targetFolder = findFolderForPodcast(podcast.id, podcast.name);
+      const maxRetain = settingsRef.current.maxRetainCount;
       const prunedIds: string[] = [];
+      let protectedCount = 0;
 
       if (targetFolder) {
         const nextManaged: ManagedPodcastEpisodeMap = { ...managedRef.current };
@@ -1133,7 +1163,10 @@ export function usePodcastSubscriptions({
           const rec = nextManaged[doc.id];
           const isManagedPodDoc = Boolean(rec) || doc.id.startsWith('doc_pod_');
           if (!isManagedPodDoc) continue;
-          if (isPodcastDocProtectedFromRetention(doc, activeDocIdRef.current)) continue;
+          if (isPodcastDocProtectedFromRetention(doc, activeDocIdRef.current)) {
+            protectedCount += 1;
+            continue;
+          }
 
           prunedIds.push(doc.id);
           if (rec) {
@@ -1141,6 +1174,11 @@ export function usePodcastSubscriptions({
             delete nextManaged[doc.id];
           }
           await cleanupManagedAudioForDoc(doc.id, rec);
+        }
+
+        if (prunedIds.length === 0 && maxRetain > 0 && protectedCount >= maxRetain) {
+          onToastRef.current('受保护文档已占满上限，请调整保留期数', 2000);
+          return;
         }
 
         if (prunedIds.length > 0) {
@@ -1410,12 +1448,21 @@ export function usePodcastSubscriptions({
     [persistSettings]
   );
 
-  const updatePodcastShowBatchRefresh = useCallback(
-    (enabled: boolean) => {
+  const togglePodcastBatchRefresh = useCallback(
+    (podcastId: string, enabled: boolean) => {
+      const cur = settingsRef.current;
+      const set = new Set(cur.batchRefreshIds);
+      if (enabled) {
+        if (cur.subscribedIds.includes(podcastId)) {
+          set.add(podcastId);
+        }
+      } else {
+        set.delete(podcastId);
+      }
       persistSettings(
         {
-          ...settingsRef.current,
-          showBatchRefresh: enabled,
+          ...cur,
+          batchRefreshIds: Array.from(set),
         },
         true
       );
@@ -1551,13 +1598,14 @@ export function usePodcastSubscriptions({
     return counts;
   }, [folders, docs, managedVersion]);
 
-  // Map subscribed podcast folders to podcast IDs when batch-refresh button is enabled
+  // Map subscribed podcast folders to podcast IDs when per-item batch-refresh is enabled
   const podcastFolderIdToId = useMemo(() => {
     const map: Record<string, string> = {};
-    if (!settings.showBatchRefresh) return map;
     const subscribedSet = new Set(settings.subscribedIds);
+    const batchRefreshSet = new Set(settings.batchRefreshIds);
+    if (batchRefreshSet.size === 0) return map;
     for (const p of CURATED_PODCASTS) {
-      if (!subscribedSet.has(p.id)) continue;
+      if (!subscribedSet.has(p.id) || !batchRefreshSet.has(p.id)) continue;
       const preferredId = `folder_pod_${p.id}`;
       const folder = folders.find(
         (f) =>
@@ -1569,7 +1617,7 @@ export function usePodcastSubscriptions({
       }
     }
     return map;
-  }, [folders, settings.subscribedIds, settings.showBatchRefresh]);
+  }, [folders, settings.subscribedIds, settings.batchRefreshIds]);
 
   return {
     podcastSettings: settings,
@@ -1582,7 +1630,7 @@ export function usePodcastSubscriptions({
     updatePodcastFetchCount: updateFetchCount,
     updatePodcastMaxRetainCount: updateMaxRetainCount,
     updatePodcastWifiOnlyAudio: updateWifiOnlyAudio,
-    updatePodcastShowBatchRefresh,
+    togglePodcastBatchRefresh,
     updatePodcastAutoClearCompleted,
     reorderPodcasts,
     syncPodcastsNow: (options?: { silent?: boolean }) =>

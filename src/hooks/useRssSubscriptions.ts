@@ -515,6 +515,28 @@ export function useRssSubscriptions({
             totalPruned += clearedCompletedIds.size;
           }
 
+          const feedFetchCount = getRssFetchCount(settingsRef.current, feed.lang);
+          const feedMaxRetain = getRssMaxRetainCount(settingsRef.current, feed.lang);
+          const isBatchEnabled = settingsRef.current.batchRefreshIds.includes(feedId);
+          const holdUnreadWhenFull =
+            !options?.isBatchRefresh && isBatchEnabled && feedMaxRetain > 0;
+          let remainingSlots = Number.POSITIVE_INFINITY;
+
+          if (holdUnreadWhenFull && existingFolder) {
+            let liveManagedCount = 0;
+            for (const doc of docsRef.current) {
+              if (doc.deleted || doc.folderId !== existingFolder.id) continue;
+              if (clearedCompletedIds.has(doc.id)) continue;
+              const isManagedRssDoc =
+                Boolean(managedRef.current[doc.id]) || doc.id.startsWith('doc_rss_');
+              if (isManagedRssDoc) liveManagedCount += 1;
+            }
+            remainingSlots = Math.max(0, feedMaxRetain - liveManagedCount);
+            if (remainingSlots <= 0) {
+              continue;
+            }
+          }
+
           const listRes = await fetchRssFeedEntries(feed, signal);
           if (signal.aborted || !settingsRef.current.subscribedIds.includes(feedId)) {
             continue;
@@ -539,13 +561,14 @@ export function useRssSubscriptions({
               ? unseenEntries
               : unseenEntries.filter((e) => e.pubDateMs <= 0 || e.pubDateMs >= rangeCutoffMs);
 
-          const feedFetchCount = getRssFetchCount(settingsRef.current, feed.lang);
-          const feedMaxRetain = getRssMaxRetainCount(settingsRef.current, feed.lang);
           const candidates: RssFeedEntry[] = inWindowCandidates;
           let targetLimit = feedFetchCount;
 
           if (feedMaxRetain > 0) {
             targetLimit = Math.min(targetLimit, feedMaxRetain);
+          }
+          if (holdUnreadWhenFull) {
+            targetLimit = Math.min(targetLimit, remainingSlots);
           }
 
           let importedForFeed = 0;
@@ -647,7 +670,7 @@ export function useRssSubscriptions({
             importedForFeed += 1;
             totalImported += 1;
 
-            if (feedMaxRetain > 0) {
+            if (!holdUnreadWhenFull && feedMaxRetain > 0) {
               totalPruned += applyRetentionForFeed(
                 feedId,
                 feedMaxRetain,
@@ -658,7 +681,7 @@ export function useRssSubscriptions({
             }
           }
 
-          if (!signal.aborted && settingsRef.current.subscribedIds.includes(feedId)) {
+          if (!holdUnreadWhenFull && !signal.aborted && settingsRef.current.subscribedIds.includes(feedId)) {
             totalPruned += applyRetentionForFeed(
               feedId,
               getRssMaxRetainCount(settingsRef.current, feed.lang),
@@ -757,7 +780,9 @@ export function useRssSubscriptions({
       }
 
       const targetFolder = findFolderForFeed(feed.id, feed.name);
+      const feedMaxRetain = getRssMaxRetainCount(settingsRef.current, feed.lang);
       const prunedIds: string[] = [];
+      let protectedCount = 0;
 
       if (targetFolder) {
         const nextManaged: ManagedRssArticleMap = { ...managedRef.current };
@@ -769,14 +794,21 @@ export function useRssSubscriptions({
           const isManagedRssDoc = Boolean(rec) || doc.id.startsWith('doc_rss_');
           if (!isManagedRssDoc) continue;
 
-          const hasActiveNotes = Array.isArray(doc.notes) && doc.notes.some((n) => !n.deleted);
-          if (doc.starred || hasActiveNotes) continue;
+          if (isRssDocProtectedFromRetention(doc, activeDocIdRef.current)) {
+            protectedCount += 1;
+            continue;
+          }
 
           prunedIds.push(doc.id);
           if (rec) {
             nextSeen = addSeenRssGuid(nextSeen, rec.feedId || feedId, rec.articleGuid);
             delete nextManaged[doc.id];
           }
+        }
+
+        if (prunedIds.length === 0 && feedMaxRetain > 0 && protectedCount >= feedMaxRetain) {
+          onToastRef.current('受保护文档已占满上限，请调整保留篇数', 2000);
+          return;
         }
 
         if (prunedIds.length > 0) {
@@ -1048,14 +1080,21 @@ export function useRssSubscriptions({
     [persistSettings]
   );
 
-  const updateRssShowBatchRefresh = useCallback(
-    (lang: RssFeedLang, enabled: boolean) => {
+  const toggleRssBatchRefresh = useCallback(
+    (feedId: string, enabled: boolean) => {
+      const cur = settingsRef.current;
+      const set = new Set(cur.batchRefreshIds);
+      if (enabled) {
+        if (cur.subscribedIds.includes(feedId)) {
+          set.add(feedId);
+        }
+      } else {
+        set.delete(feedId);
+      }
       persistSettings(
         {
-          ...settingsRef.current,
-          ...(lang === 'en'
-            ? { showBatchRefreshEn: enabled }
-            : { showBatchRefreshZh: enabled }),
+          ...cur,
+          batchRefreshIds: Array.from(set),
         },
         true
       );
@@ -1076,22 +1115,6 @@ export function useRssSubscriptions({
       );
     },
     [persistSettings]
-  );
-
-  const resetRssSeenGuids = useCallback(
-    (feedId: string) => {
-      const feed = getRssFeedById(feedId, settingsRef.current.customFeeds);
-      if (!feed) return;
-      if (!seenGuidsRef.current[feedId]?.length) {
-        onToastRef.current(`${feed.name} 暂无已抓取记录`, 1600);
-        return;
-      }
-      const nextSeen = { ...seenGuidsRef.current };
-      delete nextSeen[feedId];
-      persistSeenGuids(nextSeen);
-      onToastRef.current(`已重置 ${feed.name} 抓取记录`, 1800);
-    },
-    [persistSeenGuids]
   );
 
   const reorderRssFeeds = useCallback((orderedIds: string[], commit = true) => {
@@ -1207,6 +1230,7 @@ export function useRssSubscriptions({
     const subscribedMap: Record<string, string> = {};
     const allIds = new Set<string>();
     const subscribedSet = new Set(settings.subscribedIds);
+    const batchRefreshSet = new Set(settings.batchRefreshIds);
     const allFeeds = getAllRssFeeds(settings.customFeeds);
 
     for (const f of folders) {
@@ -1224,12 +1248,8 @@ export function useRssSubscriptions({
       );
       if (folder) {
         allIds.add(folder.id);
-        if (subscribedSet.has(feed.id)) {
-          const allowBatchBtn =
-            feed.lang === 'en' ? settings.showBatchRefreshEn : settings.showBatchRefreshZh;
-          if (allowBatchBtn) {
-            subscribedMap[folder.id] = feed.id;
-          }
+        if (subscribedSet.has(feed.id) && batchRefreshSet.has(feed.id)) {
+          subscribedMap[folder.id] = feed.id;
         }
       }
     }
@@ -1239,8 +1259,7 @@ export function useRssSubscriptions({
     folders,
     settings.subscribedIds,
     settings.customFeeds,
-    settings.showBatchRefreshZh,
-    settings.showBatchRefreshEn,
+    settings.batchRefreshIds,
   ]);
 
   return {
@@ -1258,9 +1277,8 @@ export function useRssSubscriptions({
     updateRssFetchCount,
     updateRssFetchRangeDays,
     updateRssAutoConvertSimplified,
-    updateRssShowBatchRefresh,
+    toggleRssBatchRefresh,
     updateRssAutoClearCompleted,
-    resetRssSeenGuids,
     reorderRssFeeds,
     syncRssNow: async (options?: { silent?: boolean; lang?: RssFeedLang }): Promise<void> => {
       await syncRssFeeds({ silent: options?.silent ?? false, lang: options?.lang });

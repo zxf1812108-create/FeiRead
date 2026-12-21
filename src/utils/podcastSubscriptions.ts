@@ -33,7 +33,7 @@ export interface PodcastSubscriptionSettings {
   fetchCount: number; // default 1
   maxRetainCount: number; // default 3, 0 = unlimited; when > 0, always >= fetchCount
   wifiOnlyAudio: boolean;
-  showBatchRefresh: boolean; // default false
+  batchRefreshIds: string[]; // podcast IDs with batch refresh button enabled (default empty = all off)
   autoClearCompleted: boolean; // default true
   lastAutoCheckAt: number;
   lastAutoCheckDateKey: string;
@@ -75,7 +75,7 @@ export const DEFAULT_PODCAST_SETTINGS: PodcastSubscriptionSettings = {
   fetchCount: 1,
   maxRetainCount: 3,
   wifiOnlyAudio: false,
-  showBatchRefresh: false,
+  batchRefreshIds: [],
   autoClearCompleted: true,
   lastAutoCheckAt: 0,
   lastAutoCheckDateKey: '',
@@ -170,7 +170,16 @@ export function normalizePodcastSettings(
   const maxRetainCount = rawRetain <= 0 ? 0 : Math.max(fetchCount, Math.min(100, rawRetain));
 
   const wifiOnlyAudio = Boolean(raw?.wifiOnlyAudio);
-  const showBatchRefresh = Boolean(raw?.showBatchRefresh);
+  const batchRefreshIds = Array.isArray(raw?.batchRefreshIds)
+    ? Array.from(
+        new Set(
+          raw.batchRefreshIds
+            .filter((s): s is string => typeof s === 'string')
+            .map((s) => s.trim())
+            .filter((id) => VALID_PODCAST_IDS.has(id) && subscribedIds.includes(id))
+        )
+      )
+    : [];
   const autoClearCompleted =
     typeof raw?.autoClearCompleted === 'boolean'
       ? raw.autoClearCompleted
@@ -185,7 +194,7 @@ export function normalizePodcastSettings(
     fetchCount !== DEFAULT_PODCAST_SETTINGS.fetchCount ||
     maxRetainCount !== DEFAULT_PODCAST_SETTINGS.maxRetainCount ||
     wifiOnlyAudio !== DEFAULT_PODCAST_SETTINGS.wifiOnlyAudio ||
-    showBatchRefresh !== DEFAULT_PODCAST_SETTINGS.showBatchRefresh ||
+    batchRefreshIds.length > 0 ||
     autoClearCompleted !== DEFAULT_PODCAST_SETTINGS.autoClearCompleted;
 
   return {
@@ -195,7 +204,7 @@ export function normalizePodcastSettings(
     fetchCount,
     maxRetainCount,
     wifiOnlyAudio,
-    showBatchRefresh,
+    batchRefreshIds,
     autoClearCompleted,
     lastAutoCheckAt:
       typeof raw?.lastAutoCheckAt === 'number' && Number.isFinite(raw.lastAutoCheckAt)

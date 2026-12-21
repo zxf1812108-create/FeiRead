@@ -3173,7 +3173,7 @@ export default function App() {
     updatePodcastFetchCount,
     updatePodcastMaxRetainCount,
     updatePodcastWifiOnlyAudio,
-    updatePodcastShowBatchRefresh,
+    togglePodcastBatchRefresh,
     updatePodcastAutoClearCompleted,
     reorderPodcasts,
     syncPodcastsNow,
@@ -3226,9 +3226,8 @@ export default function App() {
     updateRssFetchCount,
     updateRssFetchRangeDays,
     updateRssAutoConvertSimplified,
-    updateRssShowBatchRefresh,
+    toggleRssBatchRefresh,
     updateRssAutoClearCompleted,
-    resetRssSeenGuids,
     reorderRssFeeds,
     syncRssNow,
     refreshRssBatch,
@@ -7274,7 +7273,7 @@ export default function App() {
           onChangePodcastFetchCount={updatePodcastFetchCount}
           onChangePodcastMaxRetainCount={updatePodcastMaxRetainCount}
           onChangePodcastWifiOnly={updatePodcastWifiOnlyAudio}
-          onChangePodcastShowBatchRefresh={updatePodcastShowBatchRefresh}
+          onTogglePodcastBatchRefresh={togglePodcastBatchRefresh}
           onChangePodcastAutoClearCompleted={updatePodcastAutoClearCompleted}
           onReorderPodcasts={reorderPodcasts}
           onSyncPodcastsNow={syncPodcastsNow}
@@ -7290,9 +7289,8 @@ export default function App() {
           onChangeRssFetchCount={updateRssFetchCount}
           onChangeRssFetchRangeDays={updateRssFetchRangeDays}
           onChangeRssAutoConvertSimplified={updateRssAutoConvertSimplified}
-          onChangeRssShowBatchRefresh={updateRssShowBatchRefresh}
+          onToggleRssBatchRefresh={toggleRssBatchRefresh}
           onChangeRssAutoClearCompleted={updateRssAutoClearCompleted}
-          onResetRssSeen={resetRssSeenGuids}
           onReorderRssFeeds={reorderRssFeeds}
           onSyncRssNow={(lang) => syncRssNow({ lang })}
           onCancelRssSync={cancelRssSync}

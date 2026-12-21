@@ -164,8 +164,7 @@ export interface SyncedRssSubscriptions {
   fetchRangeDaysEn?: number;
   fetchCountZh?: number;
   fetchCountEn?: number;
-  showBatchRefreshZh?: boolean;
-  showBatchRefreshEn?: boolean;
+  batchRefreshIds?: string[];
   autoClearCompletedZh?: boolean;
   autoClearCompletedEn?: boolean;
   autoConvertSimplified: boolean;
@@ -179,7 +178,7 @@ export interface SyncedPodcastSubscriptions {
   fetchCount: number;
   maxRetainCount: number;
   wifiOnlyAudio: boolean;
-  showBatchRefresh?: boolean;
+  batchRefreshIds?: string[];
   autoClearCompleted?: boolean;
   updatedAt: number;
 }

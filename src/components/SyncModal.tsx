@@ -183,7 +183,7 @@ interface SyncModalProps {
   onChangePodcastFetchCount: (count: number) => void;
   onChangePodcastMaxRetainCount: (count: number) => void;
   onChangePodcastWifiOnly: (wifiOnly: boolean) => void;
-  onChangePodcastShowBatchRefresh: (enabled: boolean) => void;
+  onTogglePodcastBatchRefresh: (podcastId: string, enabled: boolean) => void;
   onChangePodcastAutoClearCompleted: (enabled: boolean) => void;
   onReorderPodcasts: (orderedIds: string[], commit?: boolean) => void;
   onSyncPodcastsNow: () => void;
@@ -203,9 +203,8 @@ interface SyncModalProps {
   onChangeRssFetchCount: (lang: RssFeedLang, count: number) => void;
   onChangeRssFetchRangeDays: (lang: RssFeedLang, days: number) => void;
   onChangeRssAutoConvertSimplified: (enabled: boolean) => void;
-  onChangeRssShowBatchRefresh: (lang: RssFeedLang, enabled: boolean) => void;
+  onToggleRssBatchRefresh: (feedId: string, enabled: boolean) => void;
   onChangeRssAutoClearCompleted: (lang: RssFeedLang, enabled: boolean) => void;
-  onResetRssSeen: (feedId: string) => void;
   onReorderRssFeeds: (orderedIds: string[], commit?: boolean) => void;
   onSyncRssNow: (lang?: RssFeedLang) => void;
   onCancelRssSync: () => void;
@@ -276,7 +275,7 @@ export const SyncModal: React.FC<SyncModalProps> = ({
   onChangePodcastFetchCount,
   onChangePodcastMaxRetainCount,
   onChangePodcastWifiOnly,
-  onChangePodcastShowBatchRefresh,
+  onTogglePodcastBatchRefresh,
   onChangePodcastAutoClearCompleted,
   onReorderPodcasts,
   onSyncPodcastsNow,
@@ -292,9 +291,8 @@ export const SyncModal: React.FC<SyncModalProps> = ({
   onChangeRssFetchCount,
   onChangeRssFetchRangeDays,
   onChangeRssAutoConvertSimplified,
-  onChangeRssShowBatchRefresh,
+  onToggleRssBatchRefresh,
   onChangeRssAutoClearCompleted,
-  onResetRssSeen,
   onReorderRssFeeds,
   onSyncRssNow,
   onCancelRssSync,
@@ -1899,35 +1897,6 @@ export const SyncModal: React.FC<SyncModalProps> = ({
                         </button>
                       </div>
 
-                      {/* 显示换一批按钮 */}
-                      <div className="flex items-center justify-between gap-3 px-3.5 h-11">
-                        <span className="text-[13px] font-medium text-[var(--fei-text-primary)]">
-                          显示换一批按钮
-                        </span>
-                        <button
-                          type="button"
-                          role="switch"
-                          aria-checked={podcastSettings.showBatchRefresh}
-                          aria-label="切换播客目录换一批按钮"
-                          onClick={() =>
-                            onChangePodcastShowBatchRefresh(!podcastSettings.showBatchRefresh)
-                          }
-                          className={`relative inline-flex h-[22px] w-[40px] shrink-0 items-center rounded-full border transition-colors duration-150 cursor-pointer ${
-                            podcastSettings.showBatchRefresh
-                              ? 'bg-[var(--fei-switch-track-on)] border-[var(--fei-switch-track-on)]'
-                              : 'bg-[var(--fei-switch-track-off)] border-[var(--fei-border-strong)]'
-                          }`}
-                        >
-                          <span
-                            className={`inline-block h-[16px] w-[16px] rounded-full transition-transform duration-150 ${
-                              podcastSettings.showBatchRefresh
-                                ? 'translate-x-[20px] bg-[var(--fei-switch-thumb-on)]'
-                                : 'translate-x-[2px] bg-[var(--fei-switch-thumb-off)]'
-                            }`}
-                          />
-                        </button>
-                      </div>
-
                       {/* 自动清除已读完文档 */}
                       <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
                         <div className="min-w-0 flex-1">
@@ -2060,9 +2029,47 @@ export const SyncModal: React.FC<SyncModalProps> = ({
                                   {podcast.durationHint}
                                 </span>
                               </div>
-                              <div className="text-[11.5px] text-[var(--fei-text-muted)] truncate mt-0.5">
-                                {podcast.subtitle}
-                                {existingCount > 0 ? ` · 目录已有 ${existingCount} 期` : ''}
+                              <div className="flex items-center justify-between gap-2 mt-0.5">
+                                <span className="text-[11.5px] text-[var(--fei-text-muted)] truncate">
+                                  {podcast.subtitle}
+                                  {existingCount > 0 ? ` · 目录已有 ${existingCount} 期` : ''}
+                                </span>
+                                {checked && (() => {
+                                  const batchOn = podcastSettings.batchRefreshIds.includes(podcast.id);
+                                  return (
+                                    <button
+                                      type="button"
+                                      role="switch"
+                                      aria-checked={batchOn}
+                                      aria-label={`切换 ${podcast.name} 换一批按钮`}
+                                      onPointerDown={(e) => e.stopPropagation()}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        onTogglePodcastBatchRefresh(podcast.id, !batchOn);
+                                      }}
+                                      className="inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+                                    >
+                                      <span className="text-[11px] text-[var(--fei-text-muted)]">
+                                        换一批
+                                      </span>
+                                      <span
+                                        className={`relative inline-flex h-[18px] w-[32px] shrink-0 items-center rounded-full border transition-colors duration-150 ${
+                                          batchOn
+                                            ? 'bg-[var(--fei-switch-track-on)] border-[var(--fei-switch-track-on)]'
+                                            : 'bg-[var(--fei-switch-track-off)] border-[var(--fei-border-strong)]'
+                                        }`}
+                                      >
+                                        <span
+                                          className={`inline-block h-[12px] w-[12px] rounded-full transition-transform duration-150 ${
+                                            batchOn
+                                              ? 'translate-x-[16px] bg-[var(--fei-switch-thumb-on)]'
+                                              : 'translate-x-[2px] bg-[var(--fei-switch-thumb-off)]'
+                                          }`}
+                                        />
+                                      </span>
+                                    </button>
+                                  );
+                                })()}
                               </div>
                             </div>
                           </div>
@@ -2241,43 +2248,6 @@ export const SyncModal: React.FC<SyncModalProps> = ({
                         </div>
                       )}
 
-                      {/* 显示换一批按钮 */}
-                      {(() => {
-                        const showBatch =
-                          activeRssLang === 'en'
-                            ? rssSettings.showBatchRefreshEn
-                            : rssSettings.showBatchRefreshZh;
-                        return (
-                          <div className="flex items-center justify-between gap-3 px-3.5 h-11">
-                            <span className="text-[13px] font-medium text-[var(--fei-text-primary)]">
-                              显示换一批按钮
-                            </span>
-                            <button
-                              type="button"
-                              role="switch"
-                              aria-checked={showBatch}
-                              aria-label={`切换${activeRssLang === 'en' ? '英文' : '中文'} RSS 目录换一批按钮`}
-                              onClick={() =>
-                                onChangeRssShowBatchRefresh(activeRssLang, !showBatch)
-                              }
-                              className={`relative inline-flex h-[22px] w-[40px] shrink-0 items-center rounded-full border transition-colors duration-150 cursor-pointer ${
-                                showBatch
-                                  ? 'bg-[var(--fei-switch-track-on)] border-[var(--fei-switch-track-on)]'
-                                  : 'bg-[var(--fei-switch-track-off)] border-[var(--fei-border-strong)]'
-                              }`}
-                            >
-                              <span
-                                className={`inline-block h-[16px] w-[16px] rounded-full transition-transform duration-150 ${
-                                  showBatch
-                                    ? 'translate-x-[20px] bg-[var(--fei-switch-thumb-on)]'
-                                    : 'translate-x-[2px] bg-[var(--fei-switch-thumb-off)]'
-                                }`}
-                              />
-                            </button>
-                          </div>
-                        );
-                      })()}
-
                       {/* 自动清除已读完文档 */}
                       {(() => {
                         const autoClear =
@@ -2414,45 +2384,63 @@ export const SyncModal: React.FC<SyncModalProps> = ({
                                 <span className="text-[13px] font-medium text-[var(--fei-text-primary)] truncate">
                                   {feed.name}
                                 </span>
-                                <div className="flex items-center gap-1.5 shrink-0">
-                                  <span className="text-[11px] text-[var(--fei-text-muted)]">
-                                    {feed.frequencyHint}
-                                  </span>
-                                  {checked && (
-                                    <button
-                                      type="button"
-                                      onPointerDown={(e) => e.stopPropagation()}
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        onResetRssSeen(feed.id);
-                                      }}
-                                      aria-label={`重置 ${feed.name} 抓取记录`}
-                                      title="重置已抓取记录（可重新抓回被跳过或已删文章）"
-                                      className="w-6 h-6 inline-flex items-center justify-center rounded-md text-[var(--fei-text-muted)] hover:text-[var(--fei-text-primary)] hover:bg-[var(--fei-bg-selected)] transition-colors cursor-pointer"
-                                    >
-                                      <RotateCcw className="w-3.5 h-3.5" />
-                                    </button>
-                                  )}
-                                  {feed.isCustom && (
-                                    <button
-                                      type="button"
-                                      onPointerDown={(e) => e.stopPropagation()}
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        handleRequestRemoveCustomRss(feed);
-                                      }}
-                                      aria-label={`移除 ${feed.name}`}
-                                      title="移除自定义源"
-                                      className="w-6 h-6 -mr-1 inline-flex items-center justify-center rounded-md text-[var(--fei-text-muted)] hover:text-[var(--fei-text-primary)] hover:bg-[var(--fei-bg-selected)] transition-colors cursor-pointer"
-                                    >
-                                      <Trash2 className="w-3.5 h-3.5" />
-                                    </button>
-                                  )}
-                                </div>
+                                {feed.isCustom && (
+                                  <button
+                                    type="button"
+                                    onPointerDown={(e) => e.stopPropagation()}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      handleRequestRemoveCustomRss(feed);
+                                    }}
+                                    aria-label={`移除 ${feed.name}`}
+                                    title="移除自定义源"
+                                    className="w-6 h-6 -mr-1 shrink-0 inline-flex items-center justify-center rounded-md text-[var(--fei-text-muted)] hover:text-[var(--fei-text-primary)] hover:bg-[var(--fei-bg-selected)] transition-colors cursor-pointer"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
                               </div>
-                              <div className="text-[11.5px] text-[var(--fei-text-muted)] truncate mt-0.5">
-                                {feed.subtitle}
-                                {existingCount > 0 ? ` · 目录已有 ${existingCount} 篇` : ''}
+                              <div className="flex items-center justify-between gap-2 mt-0.5">
+                                <span className="text-[11.5px] text-[var(--fei-text-muted)] truncate">
+                                  {feed.subtitle}
+                                  {existingCount > 0 ? ` · 目录已有 ${existingCount} 篇` : ''}
+                                </span>
+                                {checked && (() => {
+                                  const batchOn = rssSettings.batchRefreshIds.includes(feed.id);
+                                  return (
+                                    <button
+                                      type="button"
+                                      role="switch"
+                                      aria-checked={batchOn}
+                                      aria-label={`切换 ${feed.name} 换一批按钮`}
+                                      onPointerDown={(e) => e.stopPropagation()}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        onToggleRssBatchRefresh(feed.id, !batchOn);
+                                      }}
+                                      className="inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+                                    >
+                                      <span className="text-[11px] text-[var(--fei-text-muted)]">
+                                        换一批
+                                      </span>
+                                      <span
+                                        className={`relative inline-flex h-[18px] w-[32px] shrink-0 items-center rounded-full border transition-colors duration-150 ${
+                                          batchOn
+                                            ? 'bg-[var(--fei-switch-track-on)] border-[var(--fei-switch-track-on)]'
+                                            : 'bg-[var(--fei-switch-track-off)] border-[var(--fei-border-strong)]'
+                                        }`}
+                                      >
+                                        <span
+                                          className={`inline-block h-[12px] w-[12px] rounded-full transition-transform duration-150 ${
+                                            batchOn
+                                              ? 'translate-x-[16px] bg-[var(--fei-switch-thumb-on)]'
+                                              : 'translate-x-[2px] bg-[var(--fei-switch-thumb-off)]'
+                                          }`}
+                                        />
+                                      </span>
+                                    </button>
+                                  );
+                                })()}
                               </div>
                             </div>
                           </div>
