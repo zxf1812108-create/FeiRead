@@ -9,8 +9,8 @@ import {
   Paperclip,
   Scissors,
   Settings,
+  Trash,
   Undo2,
-  X,
 } from 'lucide-react';
 import { AudioBindModal } from './components/AudioBindModal';
 import { DocAudioBinding } from './utils/audioAlignment';
@@ -6868,7 +6868,7 @@ export default function App() {
                             : 'text-[var(--fei-text-muted)] hover:bg-[var(--fei-bg-hover)]'
                       }`}
                     >
-                      <X className="w-[21px] h-[21px]" strokeWidth={1.8} />
+                      <Trash className="w-[21px] h-[21px]" strokeWidth={1.8} />
                     </button>
                   );
                 }
