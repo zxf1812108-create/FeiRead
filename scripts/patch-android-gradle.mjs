@@ -9553,9 +9553,11 @@ public class AudioPlayerPlugin extends Plugin {
             if ("file".equalsIgnoreCase(uri.getScheme())) {
                 String path = uri.getPath();
                 File f = path != null ? new File(path) : null;
-                boolean readable = f != null && f.exists() && f.isFile() && f.canRead() && f.length() > 0L;
+                boolean exists = f != null && f.exists();
+                boolean readable = exists && f.isFile() && f.canRead() && f.length() > 0L;
                 res.put("ok", true);
                 res.put("readable", readable);
+                res.put("missing", !exists);
                 if (readable) {
                     res.put("fileName", f.getName());
                     res.put("durationSec", probeDurationSec(uri));
@@ -9568,6 +9570,7 @@ public class AudioPlayerPlugin extends Plugin {
                 boolean readable = (is != null);
                 res.put("ok", true);
                 res.put("readable", readable);
+                res.put("missing", false);
                 if (readable) {
                     res.put("fileName", queryDisplayName(uri));
                     res.put("durationSec", probeDurationSec(uri));
@@ -9575,9 +9578,16 @@ public class AudioPlayerPlugin extends Plugin {
                 call.resolve(res);
             }
         } catch (Exception e) {
+            String msg = e.getMessage() != null ? e.getMessage() : "unreadable";
+            String lower = msg.toLowerCase(Locale.ROOT);
+            boolean isMissing = (e instanceof java.io.FileNotFoundException)
+                || lower.contains("enoent")
+                || lower.contains("no such file")
+                || lower.contains("does not exist");
             res.put("ok", true);
             res.put("readable", false);
-            res.put("error", e.getMessage() != null ? e.getMessage() : "unreadable");
+            res.put("missing", isMissing);
+            res.put("error", msg);
             call.resolve(res);
         }
     }
@@ -11547,6 +11557,66 @@ public class AudioPlayerPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void listDefaultAudioFiles(PluginCall call) {
+        networkExecutor.execute(() -> {
+            JSArray out = new JSArray();
+            java.util.HashSet<String> seenNames = new java.util.HashSet<>();
+            try {
+                DocumentFile safAudioDir = resolveDefaultSafAudioDir();
+                if (safAudioDir != null) {
+                    DocumentFile[] children = safAudioDir.listFiles();
+                    if (children != null) {
+                        for (DocumentFile f : children) {
+                            if (f == null || !f.isFile()) continue;
+                            String name = f.getName();
+                            if (name == null || name.isEmpty() || name.endsWith(".part")) continue;
+                            long size = f.length();
+                            if (size <= 16384L) continue;
+                            String lower = name.toLowerCase(Locale.ROOT);
+                            if (seenNames.contains(lower)) continue;
+                            seenNames.add(lower);
+                            JSObject item = new JSObject();
+                            item.put("uri", f.getUri().toString());
+                            item.put("fileName", name);
+                            item.put("fileSize", size);
+                            out.put(item);
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+            try {
+                File fileAudioDir = resolveDefaultFileAudioDir();
+                if (fileAudioDir != null && fileAudioDir.exists() && fileAudioDir.isDirectory()) {
+                    File[] children = fileAudioDir.listFiles();
+                    if (children != null) {
+                        for (File f : children) {
+                            if (f == null || !f.isFile()) continue;
+                            String name = f.getName();
+                            if (name == null || name.isEmpty() || name.endsWith(".part")) continue;
+                            long size = f.length();
+                            if (size <= 16384L) continue;
+                            String lower = name.toLowerCase(Locale.ROOT);
+                            if (seenNames.contains(lower)) continue;
+                            seenNames.add(lower);
+                            JSObject item = new JSObject();
+                            item.put("uri", Uri.fromFile(f).toString());
+                            item.put("fileName", name);
+                            item.put("fileSize", size);
+                            out.put(item);
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+            JSObject res = new JSObject();
+            res.put("ok", true);
+            res.put("files", out);
+            call.resolve(res);
+        });
+    }
+
+    @PluginMethod
     public void fetchPodcastRss(PluginCall call) {
         final String feedUrl = call.getString("url", "").trim();
         final int limit = Math.min(400, Math.max(1, call.getInt("limit", 250)));
@@ -11567,7 +11637,7 @@ public class AudioPlayerPlugin extends Plugin {
                 conn = openHttpWithRedirects(
                     feedUrl,
                     15000,
-                    30000,
+                    45000,
                     "application/rss+xml, application/xml, text/xml, */*"
                 );
                 int status = conn.getResponseCode();

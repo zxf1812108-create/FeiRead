@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArticleDoc, FolderNode } from '../types';
 import {
   checkNativeAudioUri,
@@ -6,7 +6,10 @@ import {
   downloadNativeAudioToDefaultDir,
   fetchNativePodcastRss,
   isNativeAudioAvailable,
+  listNativeDefaultAudioFiles,
+  NativeDefaultAudioFile,
   NativeRssEpisodeItem,
+  probeNativeAudioDuration,
 } from '../utils/audioPlayer';
 import {
   getDocAudioBinding,
@@ -27,11 +30,14 @@ import {
 
 const RSS_CACHE_TTL_MS = 5 * 60 * 1000;
 const UNMATCHED_RETRY_COOLDOWN_MS = 6 * 60 * 60 * 1000;
+const AUTO_ERROR_TOAST_COOLDOWN_MS = 10 * 60 * 1000;
+const FAST_RSS_FALLBACK_DAYS = 21;
 const RECONCILE_DEBOUNCE_MS = 450;
 
 interface UseDailyPodcastSyncOptions {
   folders: FolderNode[];
   docs: ArticleDoc[];
+  ready?: boolean;
   onToast: (msg: string, durationMs?: number) => void;
   onAudioBindingChanged?: (docId: string) => void;
 }
@@ -41,15 +47,80 @@ interface UnmatchedRecord {
   triedAt: number;
 }
 
+function normalizeMatchKey(raw: string): string {
+  return (raw || '')
+    .toLowerCase()
+    .replace(/\.[a-z0-9]{2,4}$/i, '')
+    .replace(/[’'`]/g, '')
+    .replace(/[^a-z0-9\u4e00-\u9fff]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function findMatchingLocalAudioFile(
+  doc: ArticleDoc,
+  files: NativeDefaultAudioFile[],
+  preferredFileName?: string
+): NativeDefaultAudioFile | null {
+  if (!files || files.length === 0) return null;
+
+  const expectedName = buildDailyAudioFileName(doc.title, 'audio/mpeg');
+  const expectedLower = expectedName.toLowerCase();
+  const preferredLower = preferredFileName ? preferredFileName.trim().toLowerCase() : '';
+  const expectedStem = normalizeMatchKey(expectedName);
+  const titleKey = normalizeMatchKey(doc.title);
+  const parsedDoc = parseDailyDocTitle(doc.title);
+  const cleanTitleKey = normalizeMatchKey(parsedDoc.cleanTitle);
+
+  // 1. Exact file name match (preferred recorded name or computed name)
+  if (preferredLower) {
+    const exactPref = files.find((f) => f.fileName.toLowerCase() === preferredLower);
+    if (exactPref) return exactPref;
+  }
+  const exactExpected = files.find((f) => f.fileName.toLowerCase() === expectedLower);
+  if (exactExpected) return exactExpected;
+
+  // 2. Normalized stem match (handles extension differences like .m4a/.mp3 or sanitized punctuation)
+  for (const f of files) {
+    const fileStem = normalizeMatchKey(f.fileName);
+    if (!fileStem) continue;
+    if (expectedStem && fileStem === expectedStem) return f;
+    if (titleKey && titleKey.length >= 6 && fileStem === titleKey) return f;
+  }
+
+  // 3. Same YYMMDD date prefix + strong clean-title overlap
+  if (parsedDoc.dateUtcMs > 0 && cleanTitleKey.length >= 6) {
+    for (const f of files) {
+      const parsedFile = parseDailyDocTitle(f.fileName.replace(/\.[a-z0-9]{2,4}$/i, ''));
+      if (parsedFile.dateUtcMs === parsedDoc.dateUtcMs) {
+        const fileCleanKey = normalizeMatchKey(parsedFile.cleanTitle);
+        if (
+          fileCleanKey.length >= 6 &&
+          (fileCleanKey === cleanTitleKey ||
+            fileCleanKey.includes(cleanTitleKey) ||
+            cleanTitleKey.includes(fileCleanKey))
+        ) {
+          return f;
+        }
+      }
+    }
+  }
+
+  return null;
+}
+
 /**
  * Text-centric Android The Daily podcast synchronizer:
- * - Watches the dedicated `The Daily` directory for document additions, renames, restores, and deletions.
- * - Automatically matches & downloads missing MP3s into FeiRead's default local `audio/` directory and binds them.
- * - Automatically deletes the corresponding downloaded MP3 and binding when a `The Daily` document is deleted.
+ * - Waits for startup data & local-fs verification before reconciling.
+ * - Watches the dedicated `The Daily` directory for additions, renames, restores, and deletions.
+ * - Never wipes local audio/bindings on transient startup read errors or brief doc-ID absence.
+ * - Recovers existing local MP3s in FeiRead's default `audio/` dir before hitting the network.
+ * - Uses two-stage streaming RSS fetch so recent episodes match quickly without waiting on 20MB+ full history.
  */
 export function usePodcastManager({
   folders,
   docs,
+  ready = true,
   onToast,
   onAudioBindingChanged,
 }: UseDailyPodcastSyncOptions) {
@@ -57,14 +128,20 @@ export function usePodcastManager({
   foldersRef.current = folders;
   const docsRef = useRef(docs);
   docsRef.current = docs;
+  const readyRef = useRef(ready);
+  readyRef.current = ready;
   const onToastRef = useRef(onToast);
   onToastRef.current = onToast;
   const onBindingChangedRef = useRef(onAudioBindingChanged);
   onBindingChangedRef.current = onAudioBindingChanged;
 
+  const [syncingDailyAudio, setSyncingDailyAudio] = useState(false);
+
   const managedMapRef = useRef<DailyManagedAudioMap>(loadDailyManagedAudioMap());
   const unmatchedMapRef = useRef<Record<string, UnmatchedRecord>>({});
   const verifiedReadableUrisRef = useRef<Set<string>>(new Set());
+  const seenLiveDocIdsRef = useRef<Set<string>>(new Set());
+  const lastAutoErrorToastAtRef = useRef<number>(0);
   const rssCacheRef = useRef<{
     fetchedAt: number;
     stopBeforeEpochMs: number;
@@ -129,6 +206,11 @@ export function usePodcastManager({
       if (!isNativeAudioAvailable()) return;
       const forceRetry = Boolean(options?.forceRetry);
 
+      // Defer automatic startup reconcile until documents & local folder verification are ready
+      if (!readyRef.current && !forceRetry) {
+        return;
+      }
+
       if (runningRef.current) {
         pendingRunRef.current = {
           forceRetry: Boolean(pendingRunRef.current?.forceRetry || forceRetry),
@@ -137,6 +219,7 @@ export function usePodcastManager({
       }
 
       runningRef.current = true;
+      setSyncingDailyAudio(true);
       try {
         const currentFolders = foldersRef.current;
         const currentDocs = docsRef.current;
@@ -146,25 +229,80 @@ export function usePodcastManager({
           (d) => !d.deleted && Boolean(d.folderId && dailyFolderIds.has(d.folderId))
         );
         const liveDocIdSet = new Set(currentDocs.filter((d) => !d.deleted).map((d) => d.id));
+        const deletedDocIdSet = new Set(currentDocs.filter((d) => d.deleted).map((d) => d.id));
         const activeDailyDocIdSet = new Set(activeDailyDocs.map((d) => d.id));
 
-        // 1. Delete audio files for deleted The Daily documents
+        // 1. Reconcile managed audio records safely (migrate changed doc IDs, only delete on explicit deletion)
         const nextManaged: DailyManagedAudioMap = { ...managedMapRef.current };
         let managedDirty = false;
+        const activeByNormTitle = new Map<string, ArticleDoc>();
+        for (const d of activeDailyDocs) {
+          const key = normalizeMatchKey(d.title);
+          if (key) activeByNormTitle.set(key, d);
+        }
 
         for (const [docId, rec] of Object.entries(nextManaged)) {
-          if (!liveDocIdSet.has(docId)) {
+          if (liveDocIdSet.has(docId)) {
+            seenLiveDocIdsRef.current.add(docId);
+            continue;
+          }
+
+          // Check if the document was re-imported with a new ID but same title
+          const recKey = normalizeMatchKey(rec.docTitle);
+          const migratedDoc = recKey ? activeByNormTitle.get(recKey) : undefined;
+          if (migratedDoc && !nextManaged[migratedDoc.id]) {
+            const existingTargetBinding = await getDocAudioBinding(migratedDoc.id);
+            if (!existingTargetBinding) {
+              const check = await checkNativeAudioUri(rec.audioUri);
+              if (check.ok && check.readable) {
+                const oldBinding = await getDocAudioBinding(docId);
+                const migratedBinding = oldBinding
+                  ? { ...oldBinding, docId: migratedDoc.id, updatedAt: Date.now() }
+                  : createAudioBindingFromDownload(migratedDoc.id, {
+                      uri: rec.audioUri,
+                      fileName: check.fileName || rec.fileName || buildDailyAudioFileName(migratedDoc.title),
+                      mimeType: 'audio/mpeg',
+                      durationSec: check.durationSec || 0,
+                    });
+                await saveDocAudioBinding(migratedBinding);
+                verifiedReadableUrisRef.current.add(rec.audioUri);
+                nextManaged[migratedDoc.id] = {
+                  ...rec,
+                  docId: migratedDoc.id,
+                  docTitle: migratedDoc.title,
+                };
+                delete nextManaged[docId];
+                delete unmatchedMapRef.current[docId];
+                managedDirty = true;
+                seenLiveDocIdsRef.current.add(migratedDoc.id);
+                onBindingChangedRef.current?.(migratedDoc.id);
+                continue;
+              }
+            }
+          }
+
+          const explicitlyDeleted = deletedDocIdSet.has(docId);
+          const disappearedThisSession = seenLiveDocIdsRef.current.has(docId);
+
+          if (explicitlyDeleted || disappearedThisSession) {
             await deleteNativeAudioFile(rec.audioUri);
             verifiedReadableUrisRef.current.delete(rec.audioUri);
             await deleteDocAudioBinding(docId);
             delete nextManaged[docId];
             delete unmatchedMapRef.current[docId];
+            seenLiveDocIdsRef.current.delete(docId);
             managedDirty = true;
             onBindingChangedRef.current?.(docId);
           }
+          // Otherwise (missing at cold start, not in Trash, not migrated): keep file & record safe!
         }
 
-        // Also clean up bindings of deleted docs inside The Daily (ONLY delete disk file if explicitly managedByApp!)
+        // Record all currently live doc IDs
+        for (const id of liveDocIdSet) {
+          seenLiveDocIdsRef.current.add(id);
+        }
+
+        // Also clean up bindings of explicitly deleted docs inside The Daily (ONLY delete disk file if explicitly managedByApp!)
         for (const d of currentDocs) {
           if (!d.deleted || !d.folderId || !dailyFolderIds.has(d.folderId)) continue;
           if (nextManaged[d.id]) continue;
@@ -214,7 +352,11 @@ export function usePodcastManager({
                 verifiedReadableUrisRef.current.add(binding.uri);
                 continue;
               }
-              // Stale/deleted local file -> clear stale binding so managed daily docs can re-download cleanly
+              // Only clear stale binding when the file is CONFIRMED missing from disk.
+              // On transient Android read/permission errors on cold start, preserve the binding!
+              if (!check.ok || check.missing !== true) {
+                continue;
+              }
               if (binding.managedByApp || managedMapRef.current[doc.id]) {
                 await deleteDocAudioBinding(doc.id);
                 onBindingChangedRef.current?.(doc.id);
@@ -241,54 +383,163 @@ export function usePodcastManager({
         }
 
         if (docsNeedingAudio.length === 0) {
+          if (forceRetry) {
+            onToastRef.current('The Daily 目录文档均已绑定音频', 2200);
+          }
+          return;
+        }
+
+        // 2.5. Local recovery: check FeiRead's default `audio/` directory BEFORE hitting the network
+        let recoveredLocalCount = 0;
+        const stillNeedingNetwork: ArticleDoc[] = [];
+        const localAudioFiles = await listNativeDefaultAudioFiles();
+
+        for (const doc of docsNeedingAudio) {
+          const prevRec = managedMapRef.current[doc.id];
+          const localMatch = findMatchingLocalAudioFile(doc, localAudioFiles, prevRec?.fileName);
+          if (localMatch) {
+            const check = await checkNativeAudioUri(localMatch.uri);
+            if (check.ok && check.readable) {
+              const durationSec =
+                check.durationSec && check.durationSec > 0
+                  ? check.durationSec
+                  : await probeNativeAudioDuration(localMatch.uri);
+              const restoredBinding = createAudioBindingFromDownload(doc.id, {
+                uri: localMatch.uri,
+                fileName: check.fileName || localMatch.fileName,
+                mimeType: localMatch.fileName.toLowerCase().endsWith('.m4a')
+                  ? 'audio/mp4'
+                  : 'audio/mpeg',
+                fileSize: localMatch.fileSize || 0,
+                durationSec: durationSec || 0,
+              });
+              await saveDocAudioBinding(restoredBinding);
+              verifiedReadableUrisRef.current.add(localMatch.uri);
+              delete unmatchedMapRef.current[doc.id];
+              const updatedMap: DailyManagedAudioMap = {
+                ...managedMapRef.current,
+                [doc.id]: {
+                  docId: doc.id,
+                  docTitle: doc.title,
+                  audioUri: localMatch.uri,
+                  fileName: restoredBinding.fileName,
+                  episodeGuid: prevRec?.episodeGuid || '',
+                  episodeTitle: prevRec?.episodeTitle || doc.title,
+                  matchedAt: Date.now(),
+                },
+              };
+              persistManagedMap(updatedMap);
+              onBindingChangedRef.current?.(doc.id);
+              recoveredLocalCount += 1;
+              continue;
+            }
+          }
+          stillNeedingNetwork.push(doc);
+        }
+
+        if (stillNeedingNetwork.length === 0) {
+          if (recoveredLocalCount > 0) {
+            onToastRef.current(
+              recoveredLocalCount === 1
+                ? '已从本地音频目录自动恢复绑定'
+                : `已从本地音频目录恢复 ${recoveredLocalCount} 篇音频`,
+              2400
+            );
+          }
           return;
         }
 
         if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          if (forceRetry) {
+            onToastRef.current('当前处于离线状态，无法拉取 The Daily 音频', 2800);
+          }
           return;
         }
 
-        // 3. Determine optimal RSS scan depth based on oldest unmatched doc's date
-        let oldestDocDateMs = Infinity;
-        let hasUndatedDoc = false;
-        for (const doc of docsNeedingAudio) {
+        // 3. Two-stage streaming RSS fetch:
+        //    Pass 1: quickly scan only recent episodes (up to oldest recent dated doc - 7d, or last 21 days)
+        //            so one old/undated doc doesn't force downloading the full 20.7MB feed before matching new docs.
+        //    Pass 2: only if docs remain unmatched, fall back to full scan (`stopBeforeEpochMs = 0`).
+        const recentCutoffMs = Date.now() - FAST_RSS_FALLBACK_DAYS * 86400 * 1000;
+        let fastStopBeforeMs = recentCutoffMs;
+        let needsDeepFallback = false;
+
+        for (const doc of stillNeedingNetwork) {
           const parsed = parseDailyDocTitle(doc.title);
           if (parsed.dateUtcMs > 0) {
-            if (parsed.dateUtcMs < oldestDocDateMs) {
-              oldestDocDateMs = parsed.dateUtcMs;
+            const docBoundary = Math.max(0, parsed.dateUtcMs - 7 * 86400 * 1000);
+            if (docBoundary < recentCutoffMs) {
+              needsDeepFallback = true;
+            } else if (docBoundary < fastStopBeforeMs) {
+              fastStopBeforeMs = docBoundary;
             }
           } else {
-            hasUndatedDoc = true;
+            needsDeepFallback = true;
           }
         }
-        const stopBeforeEpochMs =
-          !hasUndatedDoc && Number.isFinite(oldestDocDateMs) && oldestDocDateMs > 0
-            ? Math.max(0, oldestDocDateMs - 7 * 86400 * 1000)
-            : 0;
 
-        const { episodes, error: rssError } = await fetchEpisodesWithCache(
-          stopBeforeEpochMs,
-          forceRetry
-        );
-        if (!episodes || episodes.length === 0) {
-          if (forceRetry && rssError) {
-            onToastRef.current(`The Daily 播客列表拉取失败：${rssError}`, 3200);
+        const fastRes = await fetchEpisodesWithCache(fastStopBeforeMs, forceRetry);
+        let episodes: NativeRssEpisodeItem[] = fastRes.episodes || [];
+        let rssError = fastRes.error;
+        let scannedFullFeed = false;
+
+        if (!fastRes.episodes || fastRes.episodes.length === 0) {
+          const showErr =
+            forceRetry || Date.now() - lastAutoErrorToastAtRef.current > AUTO_ERROR_TOAST_COOLDOWN_MS;
+          if (showErr && rssError) {
+            lastAutoErrorToastAtRef.current = Date.now();
+            onToastRef.current(`The Daily 播客列表拉取失败：${rssError}`, 3600);
           }
           return;
         }
 
-        // 4. Pre-match all pending docs against RSS so progress count is accurate
+        // 4. Match pending docs against fast pass first
         const matchedQueue: Array<{ doc: ArticleDoc; episode: NativeRssEpisodeItem }> = [];
-        for (const doc of docsNeedingAudio) {
+        const unmatchedAfterFast: ArticleDoc[] = [];
+
+        for (const doc of stillNeedingNetwork) {
           const matched = findMatchingRssEpisodeForDailyDoc(doc.title, doc.content, episodes);
-          if (!matched) {
-            unmatchedMapRef.current[doc.id] = { title: doc.title, triedAt: Date.now() };
-            continue;
+          if (matched) {
+            matchedQueue.push({ doc, episode: matched });
+          } else {
+            unmatchedAfterFast.push(doc);
           }
-          matchedQueue.push({ doc, episode: matched });
+        }
+
+        // Pass 2: if older/undated docs remain unmatched, run full scan
+        if (unmatchedAfterFast.length > 0 && needsDeepFallback) {
+          const deepRes = await fetchEpisodesWithCache(0, forceRetry);
+          if (deepRes.episodes && deepRes.episodes.length > 0) {
+            episodes = deepRes.episodes;
+            scannedFullFeed = true;
+            for (const doc of unmatchedAfterFast) {
+              const matched = findMatchingRssEpisodeForDailyDoc(doc.title, doc.content, episodes);
+              if (matched) {
+                matchedQueue.push({ doc, episode: matched });
+              } else {
+                unmatchedMapRef.current[doc.id] = { title: doc.title, triedAt: Date.now() };
+              }
+            }
+          } else if (deepRes.error && unmatchedAfterFast.length > 0 && forceRetry) {
+            onToastRef.current(`The Daily 历史播客拉取失败：${deepRes.error}`, 3400);
+          }
+        } else {
+          for (const doc of unmatchedAfterFast) {
+            unmatchedMapRef.current[doc.id] = { title: doc.title, triedAt: Date.now() };
+          }
         }
 
         if (matchedQueue.length === 0) {
+          if (recoveredLocalCount > 0) {
+            onToastRef.current(`已从本地恢复 ${recoveredLocalCount} 篇音频`, 2400);
+          } else if (forceRetry) {
+            onToastRef.current(
+              scannedFullFeed
+                ? `未在 The Daily 播客源中找到匹配音频（${stillNeedingNetwork.length} 篇）`
+                : `最近节目中未找到匹配音频（${stillNeedingNetwork.length} 篇）`,
+              3200
+            );
+          }
           return;
         }
 
@@ -390,6 +641,7 @@ export function usePodcastManager({
         }
       } finally {
         runningRef.current = false;
+        setSyncingDailyAudio(false);
         const queued = pendingRunRef.current;
         pendingRunRef.current = null;
         if (queued) {
@@ -432,14 +684,14 @@ export function usePodcastManager({
   }, [folders, docs]);
 
   useEffect(() => {
-    if (!isNativeAudioAvailable()) return;
+    if (!isNativeAudioAvailable() || !ready) return;
     const timer = window.setTimeout(() => {
       void runReconcile({ forceRetry: false });
     }, RECONCILE_DEBOUNCE_MS);
     return () => {
       window.clearTimeout(timer);
     };
-  }, [dailyWatchSignature, runReconcile]);
+  }, [dailyWatchSignature, ready, runReconcile]);
 
   const untrackManagedDailyAudio = useCallback(
     (docId: string) => {
@@ -454,5 +706,6 @@ export function usePodcastManager({
   return {
     reconcileDailyPodcastAudio: runReconcile,
     untrackManagedDailyAudio,
+    syncingDailyAudio,
   };
 }

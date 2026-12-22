@@ -16,9 +16,16 @@ export interface NativeAudioPickResult {
 export interface NativeAudioCheckResult {
   ok: boolean;
   readable: boolean;
+  missing?: boolean;
   durationSec?: number;
   fileName?: string;
   error?: string;
+}
+
+export interface NativeDefaultAudioFile {
+  uri: string;
+  fileName: string;
+  fileSize?: number;
 }
 
 export interface NativeAudioLoadResult {
@@ -148,6 +155,7 @@ interface AudioPlayerNativePlugin {
     mimeType?: string;
   }): Promise<NativeAudioDownloadResult>;
   checkAudioUri(options: { uri: string }): Promise<NativeAudioCheckResult>;
+  listDefaultAudioFiles(): Promise<{ ok: boolean; files?: NativeDefaultAudioFile[] }>;
   load(options: { uri: string; startSec?: number; rate?: number }): Promise<NativeAudioLoadResult>;
   play(options?: { seekSec?: number; rate?: number }): Promise<NativeAudioStateResult>;
   pause(): Promise<NativeAudioStateResult>;
@@ -267,6 +275,18 @@ export async function checkNativeAudioUri(uri: string): Promise<NativeAudioCheck
     return await AudioPlayerNative.checkAudioUri({ uri });
   } catch {
     return { ok: false, readable: false };
+  }
+}
+
+export async function listNativeDefaultAudioFiles(): Promise<NativeDefaultAudioFile[]> {
+  if (!isNativeAudioAvailable()) {
+    return [];
+  }
+  try {
+    const res = await AudioPlayerNative.listDefaultAudioFiles();
+    return res?.ok && Array.isArray(res.files) ? res.files : [];
+  } catch {
+    return [];
   }
 }
 

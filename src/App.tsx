@@ -21,6 +21,7 @@ import {
   saveDocAudioBinding,
   saveWebAudioBlob,
 } from './utils/audioStorage';
+import { isNativeAudioAvailable } from './utils/audioPlayer';
 import { ImportModal, ImportedAudioDocPayload } from './components/ImportModal';
 import {
   applyLocalBackupRestore,
@@ -370,6 +371,7 @@ export default function App() {
   const [showStorageFolderModal, setShowStorageFolderModal] = useState(false);
   const [storageModalSubtitle, setStorageModalSubtitle] = useState<string | undefined>(undefined);
   const [localFsReady, setLocalFsReady] = useState(false);
+  const [startupLocalFsCheckDone, setStartupLocalFsCheckDone] = useState(false);
   const [showSyncModal, setShowSyncModal] = useState(false);
   const [showImportModal, setShowImportModal] = useState(false);
   const [boundAudioDocIds, setBoundAudioDocIds] = useState<Set<string>>(() => new Set());
@@ -884,6 +886,9 @@ export default function App() {
       })
       .catch(() => {
         if (!cancelled) setLocalFsReady(false);
+      })
+      .finally(() => {
+        if (!cancelled) setStartupLocalFsCheckDone(true);
       });
     return () => {
       cancelled = true;
@@ -2991,12 +2996,14 @@ export default function App() {
     }
   }, [isAudioPlaying, whistleEnabled, forceDisableWhistle]);
 
-  const { reconcileDailyPodcastAudio, untrackManagedDailyAudio } = usePodcastManager({
-    folders,
-    docs,
-    onToast: showFeedToast,
-    onAudioBindingChanged: reloadAudioBinding,
-  });
+  const { reconcileDailyPodcastAudio, untrackManagedDailyAudio, syncingDailyAudio } =
+    usePodcastManager({
+      folders,
+      docs,
+      ready: docBodiesHydrated && (!storageDir.initialized || startupLocalFsCheckDone),
+      onToast: showFeedToast,
+      onAudioBindingChanged: reloadAudioBinding,
+    });
 
   const ensureManagedSubscriptionFolder = (
     folderName: string,
@@ -6608,6 +6615,12 @@ export default function App() {
             refreshingPodcastId={refreshingPodcastId}
             onRefreshRssBatch={(feedId) => void refreshRssBatch(feedId)}
             onRefreshPodcastBatch={(podcastId) => void refreshPodcastBatch(podcastId)}
+            syncingDailyAudio={syncingDailyAudio}
+            onRetryDailyAudio={
+              isNativeAudioAvailable()
+                ? () => void reconcileDailyPodcastAudio({ forceRetry: true })
+                : undefined
+            }
           />
         )}
       </main>

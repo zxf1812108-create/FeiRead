@@ -22,7 +22,7 @@ import {
   X,
 } from 'lucide-react';
 import { ArticleDoc, FolderCategory, FolderNode } from '../types';
-import { INBOX_FOLDER_ID, INBOX_FOLDER_NAME } from '../utils/inbox';
+import { INBOX_FOLDER_ID, INBOX_FOLDER_NAME, isDailyFolderName } from '../utils/inbox';
 import { matchesTreeFilterTokens, tokenizeTreeQuery } from '../utils/docSearch';
 
 export type InsertPosition = 'before' | 'after' | 'end';
@@ -87,6 +87,8 @@ interface MinimalTreeViewProps {
   refreshingPodcastId?: string | null;
   onRefreshRssBatch?: (feedId: string) => void;
   onRefreshPodcastBatch?: (podcastId: string) => void;
+  syncingDailyAudio?: boolean;
+  onRetryDailyAudio?: () => void;
 }
 
 export type DragPayload =
@@ -199,6 +201,8 @@ export const MinimalTreeView = forwardRef<MinimalTreeViewHandle, MinimalTreeView
       refreshingPodcastId = null,
       onRefreshRssBatch,
       onRefreshPodcastBatch,
+      syncingDailyAudio = false,
+      onRetryDailyAudio,
     },
     ref
   ) {
@@ -1394,7 +1398,33 @@ export const MinimalTreeView = forwardRef<MinimalTreeViewHandle, MinimalTreeView
                     !rssFeedId && onRefreshPodcastBatch && podcastFolderIdToId?.[folder.id]
                       ? podcastFolderIdToId[folder.id]
                       : null;
-                  if (!rssFeedId && !podId) return null;
+                  const showDailyRetry =
+                    !rssFeedId &&
+                    !podId &&
+                    Boolean(onRetryDailyAudio) &&
+                    isDailyFolderName(folder.name);
+                  if (!rssFeedId && !podId && !showDailyRetry) return null;
+                  if (showDailyRetry) {
+                    return (
+                      <button
+                        type="button"
+                        disabled={syncingDailyAudio}
+                        title="重试匹配并下载 The Daily 缺失音频"
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onRetryDailyAudio?.();
+                        }}
+                        className="mr-1 px-1.5 h-6 inline-flex items-center gap-1 rounded text-[11.5px] text-[var(--fei-text-muted)] hover:text-[var(--fei-text-primary)] hover:bg-[var(--fei-bg-selected)] active:bg-[var(--fei-bg-selected)] disabled:opacity-45 transition-colors shrink-0 whitespace-nowrap cursor-pointer"
+                      >
+                        <RefreshCw
+                          className={`w-3 h-3 shrink-0 ${syncingDailyAudio ? 'animate-spin' : ''}`}
+                          strokeWidth={1.75}
+                        />
+                        <span>{syncingDailyAudio ? '匹配中' : '匹配音频'}</span>
+                      </button>
+                    );
+                  }
                   const isRefreshingThis = rssFeedId
                     ? refreshingRssFeedId === rssFeedId
                     : refreshingPodcastId === podId;
