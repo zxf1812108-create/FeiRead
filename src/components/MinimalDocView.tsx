@@ -74,7 +74,7 @@ export interface ScreenNoteAnchorContext {
 
 export interface MinimalDocViewHandle {
   captureTypographyAnchor: () => void;
-  flushAndCaptureViewState: () => DocViewStateSnapshot;
+  flushAndCaptureViewState: (options?: { finalizeCompletion?: boolean }) => DocViewStateSnapshot;
   turnPageDown: () => boolean;
   jumpToCharOffset: (charOffset: number) => void;
   getCurrentVisibleCharOffset: () => number;
@@ -969,8 +969,10 @@ export const MinimalDocView = forwardRef<MinimalDocViewHandle, MinimalDocViewPro
     docCompletedAtRef.current = doc.completedAt;
     const docIdRef = useRef(doc.id);
     docIdRef.current = doc.id;
+    const docOpenedAtRef = useRef<number>(Date.now());
 
     useEffect(() => {
+      docOpenedAtRef.current = Date.now();
       completedFiredDocIdRef.current = null;
       completionTimerModeRef.current = null;
       if (completionTimerRef.current !== null) {
@@ -1636,7 +1638,7 @@ export const MinimalDocView = forwardRef<MinimalDocViewHandle, MinimalDocViewPro
       const el = scrollRef.current;
       const articleEl = articleRef.current;
       if (!el || !articleEl) return false;
-      const needed = isVirtualized || articleEl.offsetHeight + 24 > el.clientHeight;
+      const needed = isVirtualized || articleEl.offsetHeight > el.clientHeight + 4;
       if (needed !== articleOverflowRef.current) {
         articleOverflowRef.current = needed;
         setArticleOverflow(needed);
@@ -2073,7 +2075,7 @@ export const MinimalDocView = forwardRef<MinimalDocViewHandle, MinimalDocViewPro
             return nextW;
           });
         }
-        const needed = isVirtualized || articleEl.offsetHeight + 24 > el.clientHeight;
+        const needed = isVirtualized || articleEl.offsetHeight > el.clientHeight + 4;
         setArticleOverflow((prev) => (prev === needed ? prev : needed));
         if (pendingTypographyAnchorRef.current && Date.now() <= typographyLockUntilRef.current) {
           applyTypographyAnchorIfLocked();
@@ -2218,7 +2220,7 @@ export const MinimalDocView = forwardRef<MinimalDocViewHandle, MinimalDocViewPro
         };
         typographyLockUntilRef.current = now + 2500;
       },
-      flushAndCaptureViewState() {
+      flushAndCaptureViewState(options?: { finalizeCompletion?: boolean }) {
         if (debounceScrollRef.current) {
           window.clearTimeout(debounceScrollRef.current);
           debounceScrollRef.current = null;
@@ -2238,11 +2240,40 @@ export const MinimalDocView = forwardRef<MinimalDocViewHandle, MinimalDocViewPro
         }
         const activeEl = scrollRef.current;
         const charOffset = captureCurrentCharOffset();
+        const metrics = computeReadMetrics(charOffset);
+        if (options?.finalizeCompletion) {
+          const currentDocId = docIdRef.current;
+          const raw = contentRef.current;
+          const articleEl = articleRef.current;
+          if (
+            raw.trim() &&
+            activeEl &&
+            articleEl &&
+            activeEl.clientHeight > 0 &&
+            !docCompletedAtRef.current &&
+            completedFiredDocIdRef.current !== currentDocId
+          ) {
+            const containerRect = activeEl.getBoundingClientRect();
+            const articleRect = articleEl.getBoundingClientRect();
+            const baseOffset = activeEl.scrollTop - containerRect.top;
+            const articleBottom = articleRect.bottom + baseOffset;
+            const effectiveMax = Math.max(0, articleBottom - activeEl.clientHeight);
+            const isSingleScreen = metrics.totalPages === 1 && effectiveMax <= 4;
+            const isAtEnd =
+              !isSingleScreen && (activeEl.scrollTop >= effectiveMax - 24 || metrics.progress >= 98);
+            const stayedMs = Date.now() - docOpenedAtRef.current;
+            if (isAtEnd || (isSingleScreen && stayedMs >= 2000)) {
+              cancelCompletionTimer();
+              completedFiredDocIdRef.current = currentDocId;
+              onDocCompletedRef.current?.(currentDocId);
+            }
+          }
+        }
         return {
           mode: 'read',
           scrollTop: activeEl?.scrollTop ?? 0,
           charOffset,
-          readProgress: computeReadProgress(charOffset),
+          readProgress: metrics.progress,
         };
       },
       turnPageDown() {
@@ -4174,9 +4205,14 @@ export const MinimalDocView = forwardRef<MinimalDocViewHandle, MinimalDocViewPro
       if (!el || !articleEl) return;
 
       const viewHeight = el.clientHeight;
-      const maxScroll = Math.max(0, el.scrollHeight - viewHeight);
+      const containerRect = el.getBoundingClientRect();
+      const articleRect = articleEl.getBoundingClientRect();
+      const articleBottom = articleRect.bottom + (el.scrollTop - containerRect.top);
+      const effectiveMax = Math.max(0, articleBottom - viewHeight);
+      const scrollMax = Math.max(0, el.scrollHeight - viewHeight);
+      const maxScroll = Math.min(scrollMax, Math.ceil(effectiveMax + 12));
       const currentTop = el.scrollTop;
-      if (currentTop >= maxScroll || viewHeight <= 0) return;
+      if (currentTop >= maxScroll - 1 || viewHeight <= 0) return;
 
       const prevPageStartOffset = captureCurrentCharOffset();
       const effectiveBottom = currentTop + viewHeight - bottomClipPxRef.current;
@@ -4590,7 +4626,7 @@ export const MinimalDocView = forwardRef<MinimalDocViewHandle, MinimalDocViewPro
           >
             <div
               className={`max-w-[720px] w-full min-w-0 mx-auto px-5 sm:px-8 min-h-full flex flex-col pt-1 ${
-                articleOverflow ? 'pb-[calc(100vh-110px)]' : 'pb-12'
+                articleOverflow ? 'pb-24' : 'pb-12'
               }`}
             >
               <article

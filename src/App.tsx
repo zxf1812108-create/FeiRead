@@ -301,7 +301,9 @@ function formatAdaptiveProgressPercent(progress: number, decimals: number): stri
   const factor = 10 ** safeDecimals;
   const rounded = Math.round(clamped * factor) / factor;
   if (rounded <= 0) return '0%';
-  if (rounded >= 100) return '100%';
+  if (rounded >= 100) {
+    return safeDecimals === 0 ? '99%' : `${(100 - 1 / factor).toFixed(safeDecimals)}%`;
+  }
   return `${rounded.toFixed(safeDecimals)}%`;
 }
 
@@ -2666,7 +2668,7 @@ export default function App() {
     }
     const exitingDocId = mainView === 'doc' && selectedDoc ? selectedDoc.id : null;
     if (exitingDocId && docViewRef.current) {
-      const captured = docViewRef.current.flushAndCaptureViewState();
+      const captured = docViewRef.current.flushAndCaptureViewState({ finalizeCompletion: true });
       handleUpdateDocViewState(exitingDocId, captured, false);
     }
     mdictLookupReqRef.current++;
