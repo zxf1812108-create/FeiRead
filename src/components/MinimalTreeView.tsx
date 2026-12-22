@@ -88,7 +88,7 @@ interface MinimalTreeViewProps {
   onRefreshRssBatch?: (feedId: string) => void;
   onRefreshPodcastBatch?: (podcastId: string) => void;
   syncingDailyAudio?: boolean;
-  onRetryDailyAudio?: () => void;
+  downloadingFolderIds?: Set<string>;
 }
 
 export type DragPayload =
@@ -202,7 +202,7 @@ export const MinimalTreeView = forwardRef<MinimalTreeViewHandle, MinimalTreeView
       onRefreshRssBatch,
       onRefreshPodcastBatch,
       syncingDailyAudio = false,
-      onRetryDailyAudio,
+      downloadingFolderIds,
     },
     ref
   ) {
@@ -1398,33 +1398,21 @@ export const MinimalTreeView = forwardRef<MinimalTreeViewHandle, MinimalTreeView
                     !rssFeedId && onRefreshPodcastBatch && podcastFolderIdToId?.[folder.id]
                       ? podcastFolderIdToId[folder.id]
                       : null;
-                  const showDailyRetry =
-                    !rssFeedId &&
-                    !podId &&
-                    Boolean(onRetryDailyAudio) &&
-                    isDailyFolderName(folder.name);
-                  if (!rssFeedId && !podId && !showDailyRetry) return null;
-                  if (showDailyRetry) {
+                  const isDownloadingThis =
+                    Boolean(downloadingFolderIds?.has(folder.id)) ||
+                    (syncingDailyAudio && isDailyFolderName(folder.name));
+                  if (isDownloadingThis) {
                     return (
-                      <button
-                        type="button"
-                        disabled={syncingDailyAudio}
-                        title="重试匹配并下载 The Daily 缺失音频"
-                        onPointerDown={(e) => e.stopPropagation()}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onRetryDailyAudio?.();
-                        }}
-                        className="mr-1 px-1.5 h-6 inline-flex items-center gap-1 rounded text-[11.5px] text-[var(--fei-text-muted)] hover:text-[var(--fei-text-primary)] hover:bg-[var(--fei-bg-selected)] active:bg-[var(--fei-bg-selected)] disabled:opacity-45 transition-colors shrink-0 whitespace-nowrap cursor-pointer"
-                      >
+                      <span className="mr-1 px-1.5 h-6 inline-flex items-center gap-1 text-[11.5px] text-[var(--fei-text-muted)] shrink-0 whitespace-nowrap">
                         <RefreshCw
-                          className={`w-3 h-3 shrink-0 ${syncingDailyAudio ? 'animate-spin' : ''}`}
+                          className="w-3 h-3 shrink-0 animate-spin"
                           strokeWidth={1.75}
                         />
-                        <span>{syncingDailyAudio ? '匹配中' : '匹配音频'}</span>
-                      </button>
+                        <span>下载中</span>
+                      </span>
                     );
                   }
+                  if (!rssFeedId && !podId) return null;
                   const isRefreshingThis = rssFeedId
                     ? refreshingRssFeedId === rssFeedId
                     : refreshingPodcastId === podId;

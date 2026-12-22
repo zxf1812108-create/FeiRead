@@ -21,7 +21,6 @@ import {
   saveDocAudioBinding,
   saveWebAudioBlob,
 } from './utils/audioStorage';
-import { isNativeAudioAvailable } from './utils/audioPlayer';
 import { ImportModal, ImportedAudioDocPayload } from './components/ImportModal';
 import {
   applyLocalBackupRestore,
@@ -3215,6 +3214,7 @@ export default function App() {
     syncedDocCountByPodcast,
     podcastFolderIdToId,
     refreshingPodcastId,
+    downloadingPodcastFolderIds,
     getPodcastUnsubscribeImpact,
     togglePodcastSubscription,
     updatePodcastFetchRangeDays,
@@ -3269,6 +3269,7 @@ export default function App() {
     rssFolderIdToFeedId,
     allRssFolderIds,
     refreshingRssFeedId,
+    downloadingRssFolderIds,
     getRssUnsubscribeImpact,
     toggleRssSubscription,
     addCustomRssFeed,
@@ -6616,10 +6617,8 @@ export default function App() {
             onRefreshRssBatch={(feedId) => void refreshRssBatch(feedId)}
             onRefreshPodcastBatch={(podcastId) => void refreshPodcastBatch(podcastId)}
             syncingDailyAudio={syncingDailyAudio}
-            onRetryDailyAudio={
-              isNativeAudioAvailable()
-                ? () => void reconcileDailyPodcastAudio({ forceRetry: true })
-                : undefined
+            downloadingFolderIds={
+              new Set([...downloadingPodcastFolderIds, ...downloadingRssFolderIds])
             }
           />
         )}

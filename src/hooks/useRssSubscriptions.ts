@@ -106,6 +106,7 @@ export function useRssSubscriptions({
   });
   const [managedVersion, setManagedVersion] = useState(0);
   const [refreshingRssFeedId, setRefreshingRssFeedId] = useState<string | null>(null);
+  const [downloadingRssFeedId, setDownloadingRssFeedId] = useState<string | null>(null);
 
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
@@ -499,6 +500,7 @@ export function useRssSubscriptions({
           const feed = getRssFeedById(feedId, settingsRef.current.customFeeds);
           if (!feed) continue;
           syncedFeedIdsInRun.add(feedId);
+          setDownloadingRssFeedId(feedId);
 
           setSyncStatus((prev) => ({
             ...prev,
@@ -745,6 +747,7 @@ export function useRssSubscriptions({
       } finally {
         runningRef.current = false;
         abortRef.current = null;
+        setDownloadingRssFeedId(null);
         const pending = pendingTargetIdsRef.current;
         pendingTargetIdsRef.current = null;
         if (pending && pending.size > 0 && !signal.aborted) {
@@ -1321,6 +1324,26 @@ export function useRssSubscriptions({
     settings.batchRefreshIds,
   ]);
 
+  const downloadingRssFolderIds = useMemo(() => {
+    const activeIds = new Set<string>();
+    if (downloadingRssFeedId) activeIds.add(downloadingRssFeedId);
+    if (refreshingRssFeedId) activeIds.add(refreshingRssFeedId);
+    if (activeIds.size === 0) return [] as string[];
+    const out: string[] = [];
+    for (const fid of activeIds) {
+      const feed = getRssFeedById(fid, settings.customFeeds);
+      if (!feed) continue;
+      const preferredId = `folder_rss_${feed.id}`;
+      const folder = folders.find(
+        (f) =>
+          !f.deleted &&
+          (f.id === preferredId || f.name.trim().toLowerCase() === feed.name.trim().toLowerCase())
+      );
+      if (folder) out.push(folder.id);
+    }
+    return out;
+  }, [folders, settings.customFeeds, downloadingRssFeedId, refreshingRssFeedId]);
+
   return {
     rssSettings: settings,
     rssSyncStatus: syncStatus,
@@ -1328,6 +1351,7 @@ export function useRssSubscriptions({
     rssFolderIdToFeedId,
     allRssFolderIds,
     refreshingRssFeedId,
+    downloadingRssFolderIds,
     getRssUnsubscribeImpact,
     toggleRssSubscription,
     addCustomRssFeed,

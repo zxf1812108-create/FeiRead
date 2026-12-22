@@ -143,6 +143,7 @@ export function usePodcastSubscriptions({
   });
   const [managedVersion, setManagedVersion] = useState(0);
   const [refreshingPodcastId, setRefreshingPodcastId] = useState<string | null>(null);
+  const [downloadingPodcastId, setDownloadingPodcastId] = useState<string | null>(null);
 
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
@@ -693,6 +694,7 @@ export function usePodcastSubscriptions({
           if (!settingsRef.current.subscribedIds.includes(podcastId)) continue;
           const podcast = getCuratedPodcastById(podcastId);
           if (!podcast) continue;
+          setDownloadingPodcastId(podcastId);
 
           setSyncStatus((prev) => ({
             ...prev,
@@ -1041,6 +1043,7 @@ export function usePodcastSubscriptions({
                 }
               }
 
+              setDownloadingPodcastId(item.podcastId);
               setSyncStatus({
                 syncing: true,
                 stageText: `正在下载音频 (${i + 1}/${audioQueue.length})：${item.podcastName}`,
@@ -1121,6 +1124,7 @@ export function usePodcastSubscriptions({
       } finally {
         runningRef.current = false;
         abortRef.current = null;
+        setDownloadingPodcastId(null);
         const pending = pendingTargetIdsRef.current;
         pendingTargetIdsRef.current = null;
         if (pending && pending.size > 0 && !signal.aborted) {
@@ -1767,12 +1771,33 @@ export function usePodcastSubscriptions({
     return map;
   }, [folders, settings.subscribedIds, settings.batchRefreshIds]);
 
+  const downloadingPodcastFolderIds = useMemo(() => {
+    const activeIds = new Set<string>();
+    if (downloadingPodcastId) activeIds.add(downloadingPodcastId);
+    if (refreshingPodcastId) activeIds.add(refreshingPodcastId);
+    if (activeIds.size === 0) return [] as string[];
+    const out: string[] = [];
+    for (const pid of activeIds) {
+      const p = getCuratedPodcastById(pid);
+      if (!p) continue;
+      const preferredId = `folder_pod_${p.id}`;
+      const folder = folders.find(
+        (f) =>
+          !f.deleted &&
+          (f.id === preferredId || f.name.trim().toLowerCase() === p.name.trim().toLowerCase())
+      );
+      if (folder) out.push(folder.id);
+    }
+    return out;
+  }, [folders, downloadingPodcastId, refreshingPodcastId]);
+
   return {
     podcastSettings: settings,
     podcastSyncStatus: syncStatus,
     syncedDocCountByPodcast,
     podcastFolderIdToId,
     refreshingPodcastId,
+    downloadingPodcastFolderIds,
     getPodcastUnsubscribeImpact,
     togglePodcastSubscription,
     updatePodcastFetchRangeDays: updateFetchRangeDays,
