@@ -13,7 +13,8 @@ export type PodcastTranscriptStrategy =
   | 'hiddenbrain'
   | 'tal'
   | '99pi'
-  | 'cbs60';
+  | 'cbs60'
+  | 'guardian';
 
 export interface CuratedPodcastInfo {
   id: string;
@@ -88,6 +89,15 @@ export const CURATED_PODCASTS: CuratedPodcastInfo[] = [
       'https://feeds.simplecast.com/bQ9_IKlu',
     ],
     strategy: '99pi',
+  },
+  {
+    id: 'guardian-audio-long-read',
+    name: 'The Audio Long Read',
+    subtitle: '《卫报》深度非虚构长文真人朗读',
+    category: 'stories',
+    durationHint: '约35分钟',
+    rssUrls: ['https://www.theguardian.com/news/series/the-audio-long-read/podcast.xml'],
+    strategy: 'guardian',
   },
   {
     id: 'cbs-60-minutes',
@@ -1903,6 +1913,201 @@ function extractCbs60TranscriptFromHtml(html: string): string[] {
   return paras;
 }
 
+const GUARDIAN_LONG_READ_RSS_URL = 'https://www.theguardian.com/news/series/the-long-read/rss';
+
+const GUARDIAN_BOILERPLATE_PATTERNS: RegExp[] = [
+  /^skip past newsletter promotion/i,
+  /^after newsletter promotion/i,
+  /^privacy notice:\s*newsletters may contain/i,
+  /^follow guardian long read/i,
+  /^find all our (?:long reads|stories)/i,
+  /^explore more on these topics/i,
+  /^this article was amended on /i,
+  /^most viewed$/i,
+  /^\[?listen to (?:our|this) .*podcast/i,
+  /^sign up (?:for|to) .*newsletter/i,
+];
+
+function isGuardianWrittenArticleUrl(rawUrl: string): boolean {
+  try {
+    const u = new URL(rawUrl.trim());
+    if (!/(^|\.)theguardian\.com$/i.test(u.hostname)) return false;
+    const p = u.pathname.toLowerCase();
+    if (
+      /\/audio\/|\/podcast|\/series\/|\/profile\/|\/support|\/subscribe|\/help|\/email-newsletters|\/info\//.test(
+        p
+      )
+    ) {
+      return false;
+    }
+    return /\/20\d{2}\//.test(p);
+  } catch {
+    return false;
+  }
+}
+
+function normalizeGuardianMatchTokens(rawTitle: string): string[] {
+  const cleaned = (rawTitle || '')
+    .replace(/^the\s+audio\s+long\s+read\s*[:\-–—]\s*/i, '')
+    .replace(/^audio\s+long\s+read\s*[:\-–—]\s*/i, '')
+    .replace(/\s*[–—-]\s*podcast\s*$/i, '')
+    .replace(/\s*\|\s*the\s+guardian\s*$/i, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+  const stop = new Set(['the', 'and', 'for', 'with', 'from', 'that', 'this', 'how', 'why', 'what', 'who', 'are', 'was', 'has', 'have', 'into', 'over', 'about', 'after', 'before', 'your', 'our', 'their', 'podcast']);
+  return Array.from(new Set(cleaned.split(' ').filter((w) => w.length >= 3 && !stop.has(w))));
+}
+
+function scoreGuardianTitleMatch(episodeTitle: string, candidateTitle: string): number {
+  const a = normalizeGuardianMatchTokens(episodeTitle);
+  const b = normalizeGuardianMatchTokens(candidateTitle);
+  if (a.length === 0 || b.length === 0) return 0;
+  const setB = new Set(b);
+  let overlap = 0;
+  for (const w of a) {
+    if (setB.has(w)) overlap++;
+  }
+  const minLen = Math.min(a.length, b.length);
+  if (overlap < 2 && overlap < minLen) return 0;
+  return overlap / minLen;
+}
+
+function extractGuardianArticleFromHtml(
+  html: string,
+  baseUrl: string,
+  episodeTitle: string
+): { paragraphs: string[]; linkedArticleUrls: string[] } {
+  const doc = parseHtmlDocument(html);
+  if (!doc) return { paragraphs: [], linkedArticleUrls: [] };
+
+  const linkedCandidates: Array<{ url: string; score: number }> = [];
+  const seenUrls = new Set<string>();
+  const linkScope = doc.querySelector('#maincontent') || doc.querySelector('main') || doc.body;
+  if (linkScope) {
+    const anchors = Array.from(linkScope.querySelectorAll('a[href]'));
+    for (const a of anchors) {
+      const resolved = resolveUrlSafe(a.getAttribute('href') || '', baseUrl);
+      if (!resolved || seenUrls.has(resolved) || !isGuardianWrittenArticleUrl(resolved)) continue;
+      seenUrls.add(resolved);
+      const anchorText = cleanPlainLine(a.textContent || '');
+      const parentText = cleanPlainLine(a.closest('p, li')?.textContent || '');
+      let score = 0;
+      if (/read\s+(?:the\s+)?(?:original\s+)?(?:article|story|piece|full\s+article)|read\s+it\s+here|original\s+long\s+read/i.test(anchorText)) {
+        score += 5;
+      } else if (/read\s+(?:the\s+)?(?:original\s+)?(?:article|story|piece|full\s+article)|published\s+(?:in|on)|you\s+can\s+read/i.test(parentText)) {
+        score += 3;
+      }
+      score += scoreGuardianTitleMatch(episodeTitle, anchorText) * 4;
+      const slugMatch = scoreGuardianTitleMatch(
+        episodeTitle,
+        resolved.split('/').filter(Boolean).pop()?.replace(/-/g, ' ') || ''
+      );
+      score += slugMatch * 4;
+      if (score >= 1.5) {
+        linkedCandidates.push({ url: resolved, score });
+      }
+    }
+  }
+  linkedCandidates.sort((a, b) => b.score - a.score);
+
+  const selectors = [
+    '#maincontent [data-gu-name="body"]',
+    '[data-gu-name="body"]',
+    '.article-body-commercial-selector',
+    '#maincontent',
+    'article',
+    'main',
+  ];
+  let container: Element | null = null;
+  for (const sel of selectors) {
+    const el = doc.querySelector(sel);
+    if (el && (el.textContent || '').trim().length >= 300) {
+      container = el;
+      break;
+    }
+  }
+
+  const paragraphs: string[] = [];
+  if (container) {
+    const clone = container.cloneNode(true) as Element;
+    clone
+      .querySelectorAll(
+        [
+          'script',
+          'style',
+          'noscript',
+          'iframe',
+          'svg',
+          'canvas',
+          'form',
+          'button',
+          'nav',
+          'header',
+          'footer',
+          'aside',
+          'figcaption',
+          '[aria-hidden="true"]',
+          '[data-component="rich-link"]',
+          '[data-spacefinder-role="richLink"]',
+          '[data-gu-name="lines"]',
+          '[data-gu-name="media"]',
+          '[data-gu-name="meta"]',
+          '.element-embed',
+          '.element-rich-link',
+          '.submeta',
+          '.ad',
+          '.ads',
+          '.newsletter',
+          '.donate',
+          '.donation',
+        ].join(', ')
+      )
+      .forEach((el) => el.remove());
+
+    const rawParas = extractParagraphsFromElement(clone);
+    const seen = new Set<string>();
+    for (const p of rawParas) {
+      const cleaned = cleanPlainLine(p);
+      if (!cleaned) continue;
+      if (isBoilerplateParagraph(cleaned)) continue;
+      if (GUARDIAN_BOILERPLATE_PATTERNS.some((re) => re.test(cleaned))) continue;
+      if (seen.has(cleaned) && cleaned.length < 40) continue;
+      seen.add(cleaned);
+      paragraphs.push(cleaned);
+    }
+  }
+
+  return {
+    paragraphs,
+    linkedArticleUrls: linkedCandidates.slice(0, 4).map((c) => c.url),
+  };
+}
+
+async function findGuardianLongReadUrlFromSeriesRss(
+  episodeTitle: string,
+  signal?: AbortSignal
+): Promise<string> {
+  const res = await fetchRemoteText(GUARDIAN_LONG_READ_RSS_URL, signal);
+  if (!res.ok || !res.text) return '';
+  const doc = new DOMParser().parseFromString(res.text, 'text/xml');
+  if (doc.querySelector('parsererror')) return '';
+  const items = Array.from(doc.querySelectorAll('item'));
+  let bestUrl = '';
+  let bestScore = 0;
+  for (const item of items) {
+    const link = cleanPlainLine(item.querySelector('link')?.textContent || '');
+    const title = cleanPlainLine(item.querySelector('title')?.textContent || '');
+    if (!link || !title || !isGuardianWrittenArticleUrl(link)) continue;
+    const score = scoreGuardianTitleMatch(episodeTitle, title);
+    if (score >= 0.6 && score > bestScore) {
+      bestScore = score;
+      bestUrl = link;
+    }
+  }
+  return bestUrl;
+}
+
 export async function extractEpisodeTranscript(
   podcast: CuratedPodcastInfo,
   episode: NativeRssEpisodeItem,
@@ -2394,6 +2599,72 @@ export async function extractEpisodeTranscript(
       paragraphs: combinedParagraphs,
     });
     if (accepted) return accepted;
+
+    return { found: false, content: '', reason: rejectedAsIncomplete ? 'incomplete' : 'not-found' };
+  }
+
+  if (podcast.strategy === 'guardian') {
+    const triedUrls = new Set<string>();
+    const tryGuardianArticleUrl = async (
+      url: string
+    ): Promise<ExtractedEpisodeTranscript | null> => {
+      const cleanUrl = url.trim();
+      if (!cleanUrl || triedUrls.has(cleanUrl) || !isGuardianWrittenArticleUrl(cleanUrl)) {
+        return null;
+      }
+      triedUrls.add(cleanUrl);
+      const pageRes = await fetchRemoteText(cleanUrl, signal);
+      if (!pageRes.ok || !pageRes.text) return null;
+      const extracted = extractGuardianArticleFromHtml(
+        pageRes.text,
+        pageRes.finalUrl || cleanUrl,
+        episode.title || ''
+      );
+      if (extracted.paragraphs.length === 0) return null;
+      const built = buildParagraphDocWithInlineTimestamps(header, extracted.paragraphs);
+      return acceptIfValid(built.content, 'official-transcript', {
+        anchors: built.anchors,
+        paragraphs: extracted.paragraphs,
+      });
+    };
+
+    // 1. Direct written article URL linked in RSS description (if any)
+    for (const u of descLinks) {
+      if (signal?.aborted) break;
+      const hit = await tryGuardianArticleUrl(u);
+      if (hit) return hit;
+    }
+
+    // 2. Episode audio page -> discover linked written Long Read article
+    if (primaryLink && !signal?.aborted) {
+      if (isGuardianWrittenArticleUrl(primaryLink)) {
+        const hit = await tryGuardianArticleUrl(primaryLink);
+        if (hit) return hit;
+      } else if (/theguardian\.com/i.test(primaryLink)) {
+        const epRes = await fetchRemoteText(primaryLink, signal);
+        if (epRes.ok && epRes.text) {
+          const epParsed = extractGuardianArticleFromHtml(
+            epRes.text,
+            epRes.finalUrl || primaryLink,
+            episode.title || ''
+          );
+          for (const linkedUrl of epParsed.linkedArticleUrls) {
+            if (signal?.aborted) break;
+            const hit = await tryGuardianArticleUrl(linkedUrl);
+            if (hit) return hit;
+          }
+        }
+      }
+    }
+
+    // 3. Fallback: match episode title against Guardian's written Long Read RSS
+    if (!signal?.aborted) {
+      const matchedUrl = await findGuardianLongReadUrlFromSeriesRss(episode.title || '', signal);
+      if (matchedUrl) {
+        const hit = await tryGuardianArticleUrl(matchedUrl);
+        if (hit) return hit;
+      }
+    }
 
     return { found: false, content: '', reason: rejectedAsIncomplete ? 'incomplete' : 'not-found' };
   }

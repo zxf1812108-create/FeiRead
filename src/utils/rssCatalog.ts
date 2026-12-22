@@ -16,6 +16,7 @@ export type RssFeedStrategy =
   | 'quanta'
   | 'restofworld'
   | 'time'
+  | 'guardian'
   | 'generic';
 
 export interface RssFeedSource {
@@ -72,6 +73,15 @@ export const CURATED_RSS_FEEDS: RssFeedSource[] = [
     feedUrl: 'https://time.com/section/ideas/',
     extraUrls: ['https://time.com/tag/ideas/', 'https://time.com/ideas/'],
     strategy: 'time',
+  },
+  {
+    id: 'en-guardian-opinion',
+    lang: 'en',
+    name: 'Guardian Opinion',
+    subtitle: '《卫报》社会热点与时事评论（免费无付费墙）',
+    frequencyHint: '日更',
+    feedUrl: 'https://www.theguardian.com/uk/commentisfree/rss',
+    strategy: 'guardian',
   },
 ];
 
@@ -265,6 +275,15 @@ const BOILERPLATE_PATTERNS: RegExp[] = [
   /^Contact us at letters@time\.com\.?$/i,
   /^More Must-Reads from TIME/i,
   /^Write to .* at .*@time\.com\.?$/i,
+  /^Skip past newsletter promotion/i,
+  /^after newsletter promotion/i,
+  /^Privacy Notice: Newsletters may contain/i,
+  /^Follow (?:Guardian|us on)/i,
+  /^Explore more on these topics/i,
+  /^This article was amended on /i,
+  /^Most viewed$/i,
+  /^Do you have an opinion on the issues raised/i,
+  /^\[?Listen to (?:our|this) .*podcast/i,
 ];
 
 function isBoilerplateParagraph(line: string): boolean {
@@ -328,6 +347,14 @@ const NOISE_SELECTORS = [
   '[data-testid="time-inline-recommended-stories"]',
   '[data-testid="marfeel-bytes-slot-wrapper"]',
   '[data-testid="time-inline-bytes-player"]',
+  '[data-component="rich-link"]',
+  '[data-spacefinder-role="richLink"]',
+  '[data-gu-name="lines"]',
+  '[data-gu-name="media"]',
+  '[data-gu-name="meta"]',
+  '.element-embed',
+  '.element-rich-link',
+  '.submeta',
 ].join(', ');
 
 function extractParagraphsFromContainer(root: Element): string[] {
@@ -849,8 +876,14 @@ export async function fetchRssFeedEntries(
     return { ok: false, entries: [], error: res.error || '无法读取 RSS 订阅源' };
   }
   const parsed = parseRssOrAtomXml(res.text);
+  const rawEntries =
+    feed.strategy === 'guardian'
+      ? parsed.entries.filter(
+          (entry) => !/\/(?:audio|video|picture)\//i.test(entry.link || '')
+        )
+      : parsed.entries;
   // Sort newest first if dates are present
-  const sorted = [...parsed.entries].sort((a, b) => (b.pubDateMs || 0) - (a.pubDateMs || 0));
+  const sorted = [...rawEntries].sort((a, b) => (b.pubDateMs || 0) - (a.pubDateMs || 0));
   return {
     ok: sorted.length > 0,
     feedTitle: parsed.feedTitle,
@@ -1073,10 +1106,13 @@ export async function extractRssArticleFullText(
     } else {
       const html = res.text;
       const ld = parseNewsArticleJsonLd(html);
-      if (ld?.headline && (!title || feed.strategy === 'time')) {
+      if (ld?.headline && (!title || feed.strategy === 'time' || feed.strategy === 'guardian')) {
         title = ld.headline;
       }
-      if (ld?.datePublishedMs && (!pubDateMs || feed.strategy === 'zaobao' || feed.strategy === 'time')) {
+      if (
+        ld?.datePublishedMs &&
+        (!pubDateMs || feed.strategy === 'zaobao' || feed.strategy === 'time' || feed.strategy === 'guardian')
+      ) {
         pubDateMs = ld.datePublishedMs;
       }
 
@@ -1157,6 +1193,14 @@ export async function extractRssArticleFullText(
                 '#article-body',
                 '[data-testid="article-body"]',
                 '[class*="article-body"]',
+                'article',
+                'main',
+              ],
+              guardian: [
+                '#maincontent [data-gu-name="body"]',
+                '[data-gu-name="body"]',
+                '.article-body-commercial-selector',
+                '#maincontent',
                 'article',
                 'main',
               ],
