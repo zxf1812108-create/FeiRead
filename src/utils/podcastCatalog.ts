@@ -1946,10 +1946,22 @@ function isGuardianWrittenArticleUrl(rawUrl: string): boolean {
   }
 }
 
+function isGuardianAudioEpisodeUrl(rawUrl: string): boolean {
+  try {
+    const u = new URL(rawUrl.trim());
+    if (!/(^|\.)theguardian\.com$/i.test(u.hostname)) return false;
+    const p = u.pathname.toLowerCase();
+    return /\/audio\/20\d{2}\//.test(p);
+  } catch {
+    return false;
+  }
+}
+
 function normalizeGuardianMatchTokens(rawTitle: string): string[] {
   const cleaned = (rawTitle || '')
     .replace(/^the\s+audio\s+long\s+read\s*[:\-–—]\s*/i, '')
     .replace(/^audio\s+long\s+read\s*[:\-–—]\s*/i, '')
+    .replace(/^(?:best\s+of\s+20\d{2}|from\s+the\s+archive|classic|encore)\s*[:\-–—]\s*/i, '')
     .replace(/\s*[–—-]\s*podcast\s*$/i, '')
     .replace(/\s*\|\s*the\s+guardian\s*$/i, '')
     .toLowerCase()
@@ -1993,10 +2005,10 @@ function extractGuardianArticleFromHtml(
       const anchorText = cleanPlainLine(a.textContent || '');
       const parentText = cleanPlainLine(a.closest('p, li')?.textContent || '');
       let score = 0;
-      if (/read\s+(?:the\s+)?(?:original\s+)?(?:article|story|piece|full\s+article)|read\s+it\s+here|original\s+long\s+read/i.test(anchorText)) {
-        score += 5;
-      } else if (/read\s+(?:the\s+)?(?:original\s+)?(?:article|story|piece|full\s+article)|published\s+(?:in|on)|you\s+can\s+read/i.test(parentText)) {
-        score += 3;
+      if (/read\s+(?:the\s+)?(?:original\s+)?(?:text\s+version|written\s+version|article|story|piece|full\s+article)|text\s+version\s+here|read\s+it\s+here|original\s+long\s+read/i.test(anchorText)) {
+        score += 6;
+      } else if (/read\s+(?:the\s+)?(?:original\s+)?(?:text\s+version|written\s+version|article|story|piece|full\s+article)|published\s+(?:in|on)|you\s+can\s+read/i.test(parentText)) {
+        score += 3.5;
       }
       score += scoreGuardianTitleMatch(episodeTitle, anchorText) * 4;
       const slugMatch = scoreGuardianTitleMatch(
@@ -2098,10 +2110,13 @@ async function findGuardianLongReadUrlFromSeriesRss(
   for (const item of items) {
     const link = cleanPlainLine(item.querySelector('link')?.textContent || '');
     const title = cleanPlainLine(item.querySelector('title')?.textContent || '');
-    if (!link || !title || !isGuardianWrittenArticleUrl(link)) continue;
-    const score = scoreGuardianTitleMatch(episodeTitle, title);
-    if (score >= 0.6 && score > bestScore) {
-      bestScore = score;
+    const isWritten = isGuardianWrittenArticleUrl(link);
+    const isAudioEp = isGuardianAudioEpisodeUrl(link);
+    if (!link || !title || (!isWritten && !isAudioEp)) continue;
+    const rawScore = scoreGuardianTitleMatch(episodeTitle, title);
+    const effectiveScore = rawScore + (isWritten ? 0.05 : 0);
+    if (rawScore >= 0.6 && effectiveScore > bestScore) {
+      bestScore = effectiveScore;
       bestUrl = link;
     }
   }
@@ -2657,12 +2672,28 @@ export async function extractEpisodeTranscript(
       }
     }
 
-    // 3. Fallback: match episode title against Guardian's written Long Read RSS
+    // 3. Fallback: match episode title against Guardian's Long Read RSS (handles both direct article pages and `/news/audio/...` episode pages that link "Read the text version here")
     if (!signal?.aborted) {
       const matchedUrl = await findGuardianLongReadUrlFromSeriesRss(episode.title || '', signal);
       if (matchedUrl) {
-        const hit = await tryGuardianArticleUrl(matchedUrl);
-        if (hit) return hit;
+        if (isGuardianWrittenArticleUrl(matchedUrl)) {
+          const hit = await tryGuardianArticleUrl(matchedUrl);
+          if (hit) return hit;
+        } else if (isGuardianAudioEpisodeUrl(matchedUrl)) {
+          const epRes = await fetchRemoteText(matchedUrl, signal);
+          if (epRes.ok && epRes.text) {
+            const epParsed = extractGuardianArticleFromHtml(
+              epRes.text,
+              epRes.finalUrl || matchedUrl,
+              episode.title || ''
+            );
+            for (const linkedUrl of epParsed.linkedArticleUrls) {
+              if (signal?.aborted) break;
+              const hit = await tryGuardianArticleUrl(linkedUrl);
+              if (hit) return hit;
+            }
+          }
+        }
       }
     }
 
