@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Check, Copy, Eye, EyeOff, Loader2, RotateCcw, Settings, X } from 'lucide-react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Check, Copy, Eye, EyeOff, Languages, Loader2, RotateCcw, Settings, X } from 'lucide-react';
 import {
   clearStoredTranslateToken,
   hasStoredAsrToken,
@@ -19,8 +19,13 @@ import {
   TranslateServiceConfig,
   translateSelectedText,
 } from '../utils/textTranslation';
-
 import { isPureLatinQuotedBlock, splitLatinQuoteSegments } from '../utils/quoteTypography';
+import {
+  collectPopupVisualLines,
+  computePopupEdgeClips,
+  computePopupPageDownScrollTop,
+  computePopupPageUpScrollTop,
+} from '../utils/popupLinePagination';
 
 function renderQuoteTypographyText(text: string): React.ReactNode {
   const segments = splitLatinQuoteSegments(text);
@@ -68,6 +73,11 @@ export const TranslatePopover: React.FC<TranslatePopoverProps> = ({
   const [promptCopied, setPromptCopied] = useState(false);
   const [promptDefaultSaved, setPromptDefaultSaved] = useState(false);
   const [confirmClearPrompt, setConfirmClearPrompt] = useState(false);
+  const [isExpanded, setIsExpanded] = useState(false);
+  const [hasAutoExpandedOnce, setHasAutoExpandedOnce] = useState(false);
+  const [topClipPx, setTopClipPx] = useState(0);
+  const [bottomClipPx, setBottomClipPx] = useState(0);
+  const [overlayInset, setOverlayInset] = useState(0);
 
   const [hasOwnToken, setHasOwnToken] = useState(false);
   const [hasAsrToken, setHasAsrToken] = useState(false);
@@ -80,10 +90,100 @@ export const TranslatePopover: React.FC<TranslatePopoverProps> = ({
   const abortRef = useRef<AbortController | null>(null);
   const cardRef = useRef<HTMLDivElement>(null);
   const bodyScrollRef = useRef<HTMLDivElement>(null);
+  const bodyContentRef = useRef<HTMLDivElement>(null);
+  const bottomSpacerRef = useRef<HTMLDivElement>(null);
+  const bottomSpacerHeightRef = useRef(0);
+  const topClipPxRef = useRef(0);
+  const bottomClipPxRef = useRef(0);
+  const clipRafRef = useRef<number | null>(null);
   const promptTextareaRef = useRef<HTMLTextAreaElement>(null);
   const pointerDownPosRef = useRef<{ x: number; y: number } | null>(null);
+  const isExpandedRef = useRef(isExpanded);
+  isExpandedRef.current = isExpanded;
+  const showSettingsRef = useRef(showSettings);
+  showSettingsRef.current = showSettings;
 
   const asrPreset = loadAsrConfig().preset;
+
+  const setSpacerHeightSync = useCallback((px: number) => {
+    const clamped = Math.max(0, Math.round(px));
+    if (bottomSpacerHeightRef.current === clamped) return;
+    bottomSpacerHeightRef.current = clamped;
+    if (bottomSpacerRef.current) {
+      bottomSpacerRef.current.style.height = `${clamped}px`;
+    }
+  }, []);
+
+  const getNaturalMaxScroll = useCallback((el: HTMLElement): number => {
+    const currentSpacer = bottomSpacerHeightRef.current;
+    const naturalScrollHeight = Math.max(el.clientHeight, el.scrollHeight - currentSpacer);
+    return Math.max(0, naturalScrollHeight - el.clientHeight);
+  }, []);
+
+  const resetClipsAndSpacer = useCallback(() => {
+    topClipPxRef.current = 0;
+    bottomClipPxRef.current = 0;
+    setTopClipPx((prev) => (prev === 0 ? prev : 0));
+    setBottomClipPx((prev) => (prev === 0 ? prev : 0));
+    setSpacerHeightSync(0);
+  }, [setSpacerHeightSync]);
+
+  const updatePopupEdgeClips = useCallback(() => {
+    const el = bodyScrollRef.current;
+    const contentEl = bodyContentRef.current;
+    if (!el || !contentEl || showSettingsRef.current) {
+      resetClipsAndSpacer();
+      return;
+    }
+
+    const viewHeight = el.clientHeight;
+    if (viewHeight <= 0) return;
+
+    const lines = collectPopupVisualLines(el, contentEl, null);
+    const { overflows, topClipPx: nextTop, bottomClipPx: nextBottom } = computePopupEdgeClips(
+      el,
+      lines
+    );
+
+    const naturalScrollHeight = Math.max(el.clientHeight, el.scrollHeight - bottomSpacerHeightRef.current);
+    const containerOverflows = naturalScrollHeight > viewHeight + 1;
+
+    // Auto-expand from compact height to match MdictLookupPopup max height once content overflows
+    if (!isExpandedRef.current && (overflows || containerOverflows)) {
+      isExpandedRef.current = true;
+      setHasAutoExpandedOnce(true);
+      setIsExpanded(true);
+      return;
+    }
+
+    if (!overflows) {
+      resetClipsAndSpacer();
+      return;
+    }
+
+    if (bottomSpacerHeightRef.current > 0) {
+      const naturalMax = getNaturalMaxScroll(el);
+      const needed = Math.max(0, Math.ceil(el.scrollTop - naturalMax));
+      if (needed < bottomSpacerHeightRef.current) {
+        setSpacerHeightSync(needed);
+      }
+    }
+
+    topClipPxRef.current = nextTop;
+    bottomClipPxRef.current = nextBottom;
+    setTopClipPx((prev) => (prev === nextTop ? prev : nextTop));
+    setBottomClipPx((prev) => (prev === nextBottom ? prev : nextBottom));
+  }, [getNaturalMaxScroll, resetClipsAndSpacer, setSpacerHeightSync]);
+
+  const scheduleEdgeClipUpdate = useCallback(() => {
+    if (clipRafRef.current !== null) {
+      window.cancelAnimationFrame(clipRafRef.current);
+    }
+    clipRafRef.current = window.requestAnimationFrame(() => {
+      clipRafRef.current = null;
+      updatePopupEdgeClips();
+    });
+  }, [updatePopupEdgeClips]);
 
   const refreshTokenFlags = useCallback(async () => {
     const [own, asr] = await Promise.all([hasStoredTranslateToken(), hasStoredAsrToken()]);
@@ -101,6 +201,12 @@ export const TranslatePopover: React.FC<TranslatePopoverProps> = ({
       setError('');
       setNeedsConfig(false);
       setTranslation('');
+      isExpandedRef.current = false;
+      setIsExpanded(false);
+      resetClipsAndSpacer();
+      if (bodyScrollRef.current) {
+        bodyScrollRef.current.scrollTop = 0;
+      }
 
       const res = await translateSelectedText({
         text: sourceText,
@@ -128,7 +234,7 @@ export const TranslatePopover: React.FC<TranslatePopoverProps> = ({
         }
       }
     },
-    [sourceText]
+    [resetClipsAndSpacer, sourceText]
   );
 
   useEffect(() => {
@@ -136,8 +242,53 @@ export const TranslatePopover: React.FC<TranslatePopoverProps> = ({
     void runTranslate(loadTranslateConfig());
     return () => {
       abortRef.current?.abort();
+      if (clipRafRef.current !== null) {
+        window.cancelAnimationFrame(clipRafRef.current);
+      }
     };
   }, [refreshTokenFlags, runTranslate]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const updateViewport = () => {
+      const vv = window.visualViewport;
+      const innerH = window.innerHeight;
+      const rawOverlayInset = vv ? Math.max(0, Math.round(innerH - (vv.height + vv.offsetTop))) : 0;
+      const nextInset = rawOverlayInset >= 80 ? rawOverlayInset : 0;
+      setOverlayInset((prev) => (prev === nextInset ? prev : nextInset));
+    };
+    updateViewport();
+    const vv = window.visualViewport;
+    vv?.addEventListener('resize', updateViewport);
+    vv?.addEventListener('scroll', updateViewport);
+    window.addEventListener('resize', updateViewport);
+    return () => {
+      vv?.removeEventListener('resize', updateViewport);
+      vv?.removeEventListener('scroll', updateViewport);
+      window.removeEventListener('resize', updateViewport);
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    if (showSettings) {
+      resetClipsAndSpacer();
+      return;
+    }
+    scheduleEdgeClipUpdate();
+  }, [loading, translation, error, showSettings, isExpanded, popupFontSize, sourceText, resetClipsAndSpacer, scheduleEdgeClipUpdate]);
+
+  useEffect(() => {
+    if (typeof ResizeObserver === 'undefined') return;
+    const scrollEl = bodyScrollRef.current;
+    const contentEl = bodyContentRef.current;
+    if (!scrollEl && !contentEl) return;
+    const ro = new ResizeObserver(() => {
+      scheduleEdgeClipUpdate();
+    });
+    if (scrollEl) ro.observe(scrollEl);
+    if (contentEl) ro.observe(contentEl);
+    return () => ro.disconnect();
+  }, [scheduleEdgeClipUpdate]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -269,6 +420,18 @@ export const TranslatePopover: React.FC<TranslatePopoverProps> = ({
     }
   };
 
+  const handleBodyScroll = useCallback(() => {
+    const el = bodyScrollRef.current;
+    if (el && bottomSpacerHeightRef.current > 0) {
+      const naturalMax = getNaturalMaxScroll(el);
+      const neededForCurrentPos = Math.max(0, Math.ceil(el.scrollTop - naturalMax));
+      if (neededForCurrentPos < bottomSpacerHeightRef.current) {
+        setSpacerHeightSync(neededForCurrentPos);
+      }
+    }
+    scheduleEdgeClipUpdate();
+  }, [getNaturalMaxScroll, scheduleEdgeClipUpdate, setSpacerHeightSync]);
+
   const handleBodyPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     pointerDownPosRef.current = { x: e.clientX, y: e.clientY };
   };
@@ -287,7 +450,8 @@ export const TranslatePopover: React.FC<TranslatePopoverProps> = ({
     }
 
     const scrollEl = bodyScrollRef.current;
-    if (!scrollEl) return;
+    const contentEl = bodyContentRef.current;
+    if (!scrollEl || !contentEl) return;
 
     const sel = window.getSelection();
     if (
@@ -303,15 +467,38 @@ export const TranslatePopover: React.FC<TranslatePopoverProps> = ({
     const rect = scrollEl.getBoundingClientRect();
     if (rect.width <= 0) return;
     const xRatio = (e.clientX - rect.left) / rect.width;
-    const pageStep = Math.max(60, scrollEl.clientHeight - Math.round(popupFontSize * 1.4));
 
     if (xRatio < 1 / 3) {
-      const nextTop = Math.max(0, scrollEl.scrollTop - pageStep);
-      scrollEl.scrollTop = nextTop;
+      const lines = collectPopupVisualLines(scrollEl, contentEl, null);
+      const targetScrollTop = computePopupPageUpScrollTop(
+        scrollEl,
+        lines,
+        topClipPxRef.current,
+        popupFontSize
+      );
+      if (targetScrollTop !== null) {
+        const naturalMax = getNaturalMaxScroll(scrollEl);
+        const neededSpacer = Math.max(0, Math.ceil(targetScrollTop - naturalMax));
+        scrollEl.scrollTop = targetScrollTop;
+        setSpacerHeightSync(neededSpacer);
+        updatePopupEdgeClips();
+      }
     } else if (xRatio >= 2 / 3) {
-      const maxTop = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
-      const nextTop = Math.min(maxTop, scrollEl.scrollTop + pageStep);
-      scrollEl.scrollTop = nextTop;
+      const naturalMax = getNaturalMaxScroll(scrollEl);
+      const lines = collectPopupVisualLines(scrollEl, contentEl, null);
+      const targetScrollTop = computePopupPageDownScrollTop(
+        scrollEl,
+        lines,
+        bottomClipPxRef.current,
+        naturalMax,
+        popupFontSize
+      );
+      if (targetScrollTop !== null) {
+        const neededSpacer = Math.max(0, Math.ceil(targetScrollTop - naturalMax));
+        setSpacerHeightSync(neededSpacer);
+        scrollEl.scrollTop = targetScrollTop;
+        updatePopupEdgeClips();
+      }
     } else {
       e.stopPropagation();
       onClose();
@@ -338,77 +525,98 @@ export const TranslatePopover: React.FC<TranslatePopoverProps> = ({
   const sourcePureLatin = isPureLatinQuotedBlock(trimmedSource);
   const translationPureLatin = !renderMarkdown && isPureLatinQuotedBlock(translation);
 
+  const isTallLayout = isExpanded || showSettings;
+  const popupContainerStyle: React.CSSProperties | undefined =
+    overlayInset > 0 ? { bottom: `${overlayInset + 8}px` } : undefined;
+
   return (
     <div
       data-translate-popover="true"
       onClick={onClose}
       onContextMenu={(e) => e.preventDefault()}
-      className="fixed inset-0 z-50 flex items-end justify-center px-3 pb-[max(18px,env(safe-area-inset-bottom))] pt-12 bg-black/15 dark:bg-black/35 eink:bg-transparent"
+      className="fixed inset-0 z-50 bg-transparent"
     >
       <div
-        ref={cardRef}
-        onClick={(e) => e.stopPropagation()}
-        onMouseDown={(e) => e.stopPropagation()}
-        onPointerDown={(e) => e.stopPropagation()}
-        onTouchStart={(e) => e.stopPropagation()}
-        className="w-full max-w-[540px] max-h-[78vh] flex flex-col rounded-2xl bg-[var(--fei-bg-surface)] border-[1.5px] border-[var(--fei-modal-border)] shadow-xl dark:shadow-2xl eink:shadow-none overflow-hidden"
+        style={popupContainerStyle}
+        className={`fixed left-3 right-3 flex justify-center pointer-events-none ${
+          isTallLayout
+            ? 'top-[max(0.75rem,env(safe-area-inset-top))] bottom-[64px] items-end'
+            : `bottom-[64px] items-end ${hasAutoExpandedOnce ? '' : 'animate-mdict-up'}`
+        }`}
       >
-        {/* Header */}
-        <div className="flex items-center justify-between gap-2 px-4 py-2.5 border-b border-[var(--fei-border)] shrink-0">
-          <div className="min-w-0 flex items-center gap-1.5 text-[13px] font-medium text-[var(--fei-text-primary)]">
-            <span>译文</span>
-            {sourceLabel && (
-              <span className="text-[11.5px] font-normal text-[var(--fei-text-muted)] truncate">
-                · {sourceLabel}
-              </span>
-            )}
-          </div>
-          <div className="flex items-center gap-0.5 shrink-0">
-            {translation && !showSettings && (
+        <div
+          ref={cardRef}
+          onClick={(e) => e.stopPropagation()}
+          onMouseDown={(e) => e.stopPropagation()}
+          onPointerDown={(e) => e.stopPropagation()}
+          onTouchStart={(e) => e.stopPropagation()}
+          className={`pointer-events-auto w-full max-w-[720px] flex flex-col bg-[var(--fei-popup-bg)] border-[1.5px] border-[var(--fei-popup-border)] rounded-2xl shadow-[0_12px_32px_-6px_rgba(0,0,0,0.14)] dark:ring-1 dark:ring-white/10 dark:shadow-[0_14px_36px_-4px_rgba(0,0,0,0.75)] eink:shadow-none overflow-hidden text-[var(--fei-text-primary)] ${
+            isTallLayout ? 'max-h-full' : 'max-h-[min(40vh,340px)]'
+          }`}
+        >
+          {/* Top Title Bar */}
+          <div className="relative px-3.5 py-1.5 bg-[var(--fei-popup-header-bg)] border-b border-[var(--fei-popup-divider)] flex items-center justify-between gap-2 shrink-0 select-none">
+            <div className="min-w-0 flex items-center gap-1.5 text-[13px] font-medium text-[var(--fei-text-primary)]">
+              <Languages
+                className="w-4 h-4 text-[var(--fei-text-muted)] shrink-0"
+                strokeWidth={1.75}
+              />
+              <span>译文</span>
+              {sourceLabel && (
+                <span className="text-[11.5px] font-normal text-[var(--fei-text-muted)] truncate">
+                  · {sourceLabel}
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-0.5 shrink-0">
+              {translation && !showSettings && (
+                <button
+                  type="button"
+                  onClick={handleCopyTranslation}
+                  title="复制译文"
+                  className="h-7 px-2 inline-flex items-center gap-1 rounded-lg text-[12px] text-[var(--fei-text-muted)] hover:text-[var(--fei-text-primary)] hover:bg-[var(--fei-bg-hover)] transition-colors cursor-pointer"
+                >
+                  {copied ? (
+                    <Check className="w-3.5 h-3.5" strokeWidth={2} />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" strokeWidth={1.8} />
+                  )}
+                  <span>{copied ? '已复制' : '复制'}</span>
+                </button>
+              )}
               <button
                 type="button"
-                onClick={handleCopyTranslation}
-                title="复制译文"
-                className="h-7 px-2 inline-flex items-center gap-1 rounded-lg text-[12px] text-[var(--fei-text-muted)] hover:text-[var(--fei-text-primary)] hover:bg-[var(--fei-bg-hover)] transition-colors cursor-pointer"
+                onClick={() => setShowSettings((prev) => !prev)}
+                title="翻译设置"
+                className={`w-7 h-7 inline-flex items-center justify-center rounded-lg transition-colors cursor-pointer ${
+                  showSettings
+                    ? 'bg-[var(--fei-bg-selected)] text-[var(--fei-text-primary)]'
+                    : 'text-[var(--fei-text-muted)] hover:text-[var(--fei-text-primary)] hover:bg-[var(--fei-bg-hover)]'
+                }`}
               >
-                {copied ? (
-                  <Check className="w-3.5 h-3.5" strokeWidth={2} />
-                ) : (
-                  <Copy className="w-3.5 h-3.5" strokeWidth={1.8} />
-                )}
-                <span>{copied ? '已复制' : '复制'}</span>
+                <Settings className="w-3.5 h-3.5" strokeWidth={1.85} />
               </button>
-            )}
-            <button
-              type="button"
-              onClick={() => setShowSettings((prev) => !prev)}
-              title="翻译设置"
-              className={`w-7 h-7 inline-flex items-center justify-center rounded-lg transition-colors cursor-pointer ${
-                showSettings
-                  ? 'bg-[var(--fei-bg-selected)] text-[var(--fei-text-primary)]'
-                  : 'text-[var(--fei-text-muted)] hover:text-[var(--fei-text-primary)] hover:bg-[var(--fei-bg-hover)]'
-              }`}
-            >
-              <Settings className="w-3.5 h-3.5" strokeWidth={1.85} />
-            </button>
-            <button
-              type="button"
-              onClick={onClose}
-              title="关闭"
-              className="w-7 h-7 inline-flex items-center justify-center rounded-lg text-[var(--fei-text-muted)] hover:text-[var(--fei-text-primary)] hover:bg-[var(--fei-bg-hover)] transition-colors cursor-pointer"
-            >
-              <X className="w-4 h-4" strokeWidth={1.9} />
-            </button>
+              <button
+                type="button"
+                onClick={onClose}
+                title="关闭"
+                className="w-7 h-7 -mr-1 shrink-0 inline-flex items-center justify-center rounded-lg text-[var(--fei-text-muted)] hover:text-[var(--fei-text-primary)] hover:bg-[var(--fei-bg-hover)] transition-colors cursor-pointer"
+              >
+                <X className="w-4 h-4" strokeWidth={1.9} />
+              </button>
+            </div>
           </div>
-        </div>
 
-        {/* Body */}
-        <div
-          ref={bodyScrollRef}
-          onPointerDown={handleBodyPointerDown}
-          onClick={handleBodyClick}
-          className="flex-1 overflow-y-auto px-4 py-3 space-y-3"
-        >
+          {/* Body with solid edge masks to hide partially clipped lines */}
+          <div className="relative flex-auto min-h-0 flex flex-col overflow-hidden">
+            <div
+              ref={bodyScrollRef}
+              onPointerDown={handleBodyPointerDown}
+              onClick={handleBodyClick}
+              onScroll={handleBodyScroll}
+              className="flex-auto min-h-0 overflow-y-auto overscroll-contain px-3.5 py-2.5 bg-[var(--fei-popup-bg)] cursor-pointer"
+            >
+              <div ref={bodyContentRef} className="space-y-3">
           {showSettings ? (
             <div className="space-y-3 text-[13px]">
               <div className="space-y-1.5">
@@ -659,7 +867,7 @@ export const TranslatePopover: React.FC<TranslatePopoverProps> = ({
                     <button
                       type="button"
                       onClick={() => setShowSettings(true)}
-                      className="h-8 px-3 rounded-lg border border-[var(--fei-modal-border)] text-[12.5px] text-[var(--fei-text-primary)] hover:bg-[var(--fei-bg-hover)] cursor-pointer"
+                      className="h-8 px-3 rounded-lg border border-[var(--fei-popup-border)] text-[12.5px] text-[var(--fei-text-primary)] hover:bg-[var(--fei-bg-hover)] cursor-pointer"
                     >
                       {needsConfig ? '配置接口 / Key' : '调整设置'}
                     </button>
@@ -691,6 +899,34 @@ export const TranslatePopover: React.FC<TranslatePopoverProps> = ({
                 </div>
               )}
             </>
+          )}
+              </div>
+
+              <div ref={bottomSpacerRef} aria-hidden="true" style={{ height: '0px' }} />
+            </div>
+
+            {!showSettings && topClipPx > 0 && (
+              <div
+                aria-hidden="true"
+                style={{ height: `${topClipPx}px` }}
+                className="pointer-events-none absolute left-0 right-1.5 top-0 bg-[var(--fei-popup-bg)] z-10"
+              />
+            )}
+
+            {!showSettings && bottomClipPx > 0 && (
+              <div
+                aria-hidden="true"
+                style={{ height: `${bottomClipPx}px` }}
+                className="pointer-events-none absolute left-0 right-1.5 bottom-0 bg-[var(--fei-popup-bg)] z-10"
+              />
+            )}
+          </div>
+
+          {/* Subtle bottom handle bar when in compact height */}
+          {!isTallLayout && (
+            <div className="flex justify-center pt-0.5 pb-1.5 bg-[var(--fei-popup-bg)] shrink-0">
+              <span className="w-7 h-[3px] rounded-full bg-[var(--fei-popup-handle)]" />
+            </div>
           )}
         </div>
       </div>

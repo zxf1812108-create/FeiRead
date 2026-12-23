@@ -13,6 +13,12 @@ import { MdictDictionarySummary, MdictLookupResult } from '../types';
 import { sanitizeMdictCss } from '../utils/mdict';
 import { stripDictExt } from '../utils/mdictStorage';
 import { hasCurlyQuotes, splitLatinQuoteSegments } from '../utils/quoteTypography';
+import {
+  collectPopupVisualLines,
+  computePopupEdgeClips,
+  computePopupPageDownScrollTop,
+  computePopupPageUpScrollTop,
+} from '../utils/popupLinePagination';
 
 export interface MdictLookupPopupHandle {
   pageUp: () => void;
@@ -485,85 +491,6 @@ function applyLatinQuoteTypographyInBody(body: HTMLElement): void {
     }
     textNode.parentNode?.replaceChild(frag, textNode);
   }
-}
-
-interface PopupVisualLine {
-  top: number;
-  bottom: number;
-}
-
-/**
- * Collect rendered visual lines inside the dictionary popup (including open Shadow DOM content),
- * returning coordinates in scroll-content space (relative to scrollEl.scrollTop = 0).
- */
-function collectPopupVisualLines(
-  scrollEl: HTMLElement,
-  bodyContentEl: HTMLElement,
-  shadowRoot: ShadowRoot | null
-): PopupVisualLine[] {
-  const rootNode: Node =
-    (shadowRoot?.querySelector('.mdx-surface') as Node | null) || shadowRoot || bodyContentEl;
-  const containerRect = scrollEl.getBoundingClientRect();
-  const baseOffset = scrollEl.scrollTop - containerRect.top;
-
-  const rawRects: PopupVisualLine[] = [];
-  const range = document.createRange();
-
-  const walker = document.createTreeWalker(rootNode, NodeFilter.SHOW_TEXT);
-  let node = walker.nextNode();
-  while (node) {
-    const parentTag = (node.parentElement?.tagName || '').toUpperCase();
-    if (parentTag !== 'STYLE' && parentTag !== 'SCRIPT') {
-      const val = node.nodeValue || '';
-      if (val.trim().length > 0) {
-        range.selectNodeContents(node);
-        const clientRects = range.getClientRects();
-        for (let i = 0; i < clientRects.length; i++) {
-          const r = clientRects[i];
-          if (r.height > 1 && r.width > 0) {
-            rawRects.push({
-              top: r.top + baseOffset,
-              bottom: r.bottom + baseOffset,
-            });
-          }
-        }
-      }
-    }
-    node = walker.nextNode();
-  }
-
-  // Also include images & horizontal rules so media blocks are never sliced across edges
-  const queryContainer =
-    (shadowRoot?.querySelector('.mdx-surface') as ParentNode | null) || shadowRoot || bodyContentEl;
-  queryContainer.querySelectorAll('img, hr').forEach((el) => {
-    const r = el.getBoundingClientRect();
-    if (r.height > 1 && r.width > 0) {
-      rawRects.push({
-        top: r.top + baseOffset,
-        bottom: r.bottom + baseOffset,
-      });
-    }
-  });
-
-  if (rawRects.length === 0) return [];
-
-  rawRects.sort((a, b) => a.top - b.top);
-
-  const merged: PopupVisualLine[] = [rawRects[0]];
-  for (let i = 1; i < rawRects.length; i++) {
-    const curr = rawRects[i];
-    const last = merged[merged.length - 1];
-    const overlap = Math.min(last.bottom, curr.bottom) - Math.max(last.top, curr.top);
-    const minHeight = Math.min(last.bottom - last.top, curr.bottom - curr.top);
-    if (overlap > minHeight * 0.4) {
-      last.top = Math.min(last.top, curr.top);
-      last.bottom = Math.max(last.bottom, curr.bottom);
-    } else {
-      merged.push(curr);
-    }
-  }
-
-  return merged;
 }
 
 const MdictShadowDefinition: React.FC<{
@@ -1068,17 +995,10 @@ export const MdictLookupPopup = forwardRef<MdictLookupPopupHandle, MdictLookupPo
       if (viewHeight <= 0) return;
 
       const lines = collectPopupVisualLines(el, contentEl, shadowRootRef.current);
-      if (lines.length === 0) {
-        topClipPxRef.current = 0;
-        bottomClipPxRef.current = 0;
-        setTopClipPx((prev) => (prev === 0 ? prev : 0));
-        setBottomClipPx((prev) => (prev === 0 ? prev : 0));
-        setSpacerHeightSync(0);
-        return;
-      }
-
-      const lastLineBottom = lines[lines.length - 1].bottom;
-      const overflows = lastLineBottom > viewHeight - 1;
+      const { overflows, topClipPx: nextTop, bottomClipPx: nextBottom } = computePopupEdgeClips(
+        el,
+        lines
+      );
 
       if (!overflows) {
         setSpacerHeightSync(0);
@@ -1095,43 +1015,6 @@ export const MdictLookupPopup = forwardRef<MdictLookupPopupHandle, MdictLookupPo
         const needed = Math.max(0, Math.ceil(el.scrollTop - naturalMax));
         if (needed < bottomSpacerHeightRef.current) {
           setSpacerHeightSync(needed);
-        }
-      }
-
-      const viewTop = el.scrollTop;
-      const rawViewBottom = viewTop + viewHeight;
-
-      // Mask any partially clipped line at the top edge
-      let nextTop = 0;
-      if (viewTop > 1.5) {
-        const topCutIdx = lines.findIndex(
-          (line) => line.top < viewTop - 0.5 && line.bottom > viewTop + 0.5
-        );
-        if (topCutIdx !== -1) {
-          const topCutLine = lines[topCutIdx];
-          if (topCutLine.bottom < rawViewBottom - 4) {
-            const nextLineTop =
-              topCutIdx + 1 < lines.length ? lines[topCutIdx + 1].top : rawViewBottom;
-            const safeTopCutY = Math.min(nextLineTop - 0.5, topCutLine.bottom + 1);
-            nextTop = Math.max(0, Math.min(72, Math.ceil(safeTopCutY - viewTop)));
-          }
-        }
-      }
-
-      // Mask any partially clipped line at the bottom edge
-      let nextBottom = 0;
-      if (lastLineBottom > rawViewBottom + 0.5) {
-        const bottomCutIdx = lines.findIndex(
-          (line) => line.top < rawViewBottom - 0.5 && line.bottom > rawViewBottom + 0.5
-        );
-        if (bottomCutIdx !== -1) {
-          const bottomCutLine = lines[bottomCutIdx];
-          if (bottomCutLine.top > viewTop + nextTop + 4) {
-            const prevLineBottom =
-              bottomCutIdx > 0 ? lines[bottomCutIdx - 1].bottom : viewTop;
-            const safeBottomCutY = Math.max(prevLineBottom + 0.5, bottomCutLine.top - 1);
-            nextBottom = Math.max(0, Math.min(72, Math.ceil(rawViewBottom - safeBottomCutY)));
-          }
         }
       }
 
@@ -1389,37 +1272,14 @@ export const MdictLookupPopup = forwardRef<MdictLookupPopupHandle, MdictLookupPo
       const contentEl = bodyContentRef.current;
       if (!el || !contentEl) return null;
 
-      const viewHeight = el.clientHeight;
-      const currentTop = el.scrollTop;
-      if (currentTop <= 0 || viewHeight <= 0) return null;
-
-      const currentBottom = currentTop + viewHeight;
-      const effectiveTop = currentTop + topClipPxRef.current;
       const lines = collectPopupVisualLines(el, contentEl, shadowRootRef.current);
-      const EPS = 0.5;
-
-      const firstCompleteIdx = lines.findIndex(
-        (line) => line.top >= effectiveTop - EPS && line.bottom <= currentBottom + EPS
+      const targetScrollTop = computePopupPageUpScrollTop(
+        el,
+        lines,
+        topClipPxRef.current,
+        popupFontSize
       );
-
-      let targetScrollTop = Math.max(0, currentTop - viewHeight);
-      if (firstCompleteIdx > 0) {
-        const firstComplete = lines[firstCompleteIdx];
-        const prevLine = lines[firstCompleteIdx - 1];
-        const maxAllowedBottom = Math.floor(firstComplete.top);
-        const minNeededBottom = Math.ceil(prevLine.bottom);
-        const desiredBottom =
-          minNeededBottom <= maxAllowedBottom
-            ? Math.min(maxAllowedBottom, minNeededBottom + 2)
-            : maxAllowedBottom;
-        targetScrollTop = Math.max(0, desiredBottom - viewHeight);
-      } else if (firstCompleteIdx === 0) {
-        targetScrollTop = 0;
-      }
-
-      if (targetScrollTop >= currentTop) {
-        targetScrollTop = Math.max(0, currentTop - Math.max(40, viewHeight - popupFontSize * 2));
-      }
+      if (targetScrollTop === null) return null;
 
       const naturalMax = getNaturalMaxScroll(el);
       const neededSpacer = Math.max(0, Math.ceil(targetScrollTop - naturalMax));
@@ -1435,36 +1295,16 @@ export const MdictLookupPopup = forwardRef<MdictLookupPopupHandle, MdictLookupPo
       const contentEl = bodyContentRef.current;
       if (!el || !contentEl) return null;
 
-      const viewHeight = el.clientHeight;
-      const currentTop = el.scrollTop;
-      if (viewHeight <= 0) return null;
-
-      const effectiveBottom = currentTop + viewHeight - bottomClipPxRef.current;
-      const lines = collectPopupVisualLines(el, contentEl, shadowRootRef.current);
-      const EPS = 0.5;
-
-      const firstIncompleteIdx = lines.findIndex((line) => line.bottom > effectiveBottom + EPS);
-      if (firstIncompleteIdx === -1) {
-        // Every remaining line of the definition is already fully visible
-        return null;
-      }
-
-      const firstIncomplete = lines[firstIncompleteIdx];
-      const prevComplete = firstIncompleteIdx > 0 ? lines[firstIncompleteIdx - 1] : null;
-      const minSafeTop = prevComplete ? Math.ceil(prevComplete.bottom) : 0;
-      const desiredTop = Math.floor(firstIncomplete.top) - 4;
-      let targetScrollTop = Math.max(minSafeTop, desiredTop);
-
-      if (targetScrollTop <= currentTop) {
-        targetScrollTop = currentTop + Math.max(40, viewHeight - popupFontSize * 2);
-      }
-
       const naturalMax = getNaturalMaxScroll(el);
-      const lastLine = lines[lines.length - 1];
-      const maxPagedTop = Math.max(naturalMax, Math.floor(lastLine.top) - 4);
-      targetScrollTop = Math.min(maxPagedTop, targetScrollTop);
-
-      if (targetScrollTop <= currentTop + 0.5) {
+      const lines = collectPopupVisualLines(el, contentEl, shadowRootRef.current);
+      const targetScrollTop = computePopupPageDownScrollTop(
+        el,
+        lines,
+        bottomClipPxRef.current,
+        naturalMax,
+        popupFontSize
+      );
+      if (targetScrollTop === null) {
         return null;
       }
 
