@@ -208,6 +208,118 @@ app.post('/api/webdav/proxy', async (req, res) => {
   }
 });
 
+app.post('/api/translate/proxy', async (req, res) => {
+  try {
+    const payload = (req.body || {}) as {
+      endpoint?: string;
+      token?: string;
+      model?: string;
+      prompt?: string;
+      text?: string;
+    };
+
+    const endpoint = typeof payload.endpoint === 'string' ? payload.endpoint.trim() : '';
+    const model = typeof payload.model === 'string' ? payload.model.trim() : '';
+    const text = typeof payload.text === 'string' ? payload.text.trim() : '';
+    const prompt =
+      typeof payload.prompt === 'string' && payload.prompt.trim()
+        ? payload.prompt.trim()
+        : '请将以下内容准确、自然地翻译成简体中文，直接输出译文。';
+
+    if (!endpoint || !model || !text) {
+      res.status(400).json({ ok: false, error: '缺少翻译接口地址、模型或文本内容。' });
+      return;
+    }
+    if (text.length > 8000) {
+      res.status(400).json({ ok: false, error: '单次翻译文本过长（最多 8000 字符）。' });
+      return;
+    }
+    if (!isAllowedWebDavUrl(endpoint)) {
+      res.status(400).json({
+        ok: false,
+        error: '网页端代理仅支持公网 HTTPS 翻译地址；局域网地址请直连或在 Android 端使用。',
+      });
+      return;
+    }
+
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'User-Agent': 'FeiRead-Web-Translate/1.0',
+    };
+    if (typeof payload.token === 'string' && payload.token.trim()) {
+      headers.Authorization = `Bearer ${payload.token.trim()}`;
+    }
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 30_000);
+    const upstream = await fetch(endpoint, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        model,
+        temperature: 0.2,
+        max_tokens: 1500,
+        messages: [
+          { role: 'system', content: prompt },
+          { role: 'user', content: text },
+        ],
+      }),
+      signal: controller.signal,
+    });
+    clearTimeout(timeoutId);
+
+    const rawText = await upstream.text();
+    if (!upstream.ok) {
+      let errMsg = `翻译服务返回 HTTP ${upstream.status}`;
+      try {
+        const parsedErr = JSON.parse(rawText) as {
+          error?: string | { message?: string };
+          message?: string;
+        };
+        if (typeof parsedErr?.error === 'string' && parsedErr.error) {
+          errMsg = parsedErr.error;
+        } else if (parsedErr?.error && typeof parsedErr.error === 'object' && parsedErr.error.message) {
+          errMsg = parsedErr.error.message;
+        } else if (parsedErr?.message) {
+          errMsg = parsedErr.message;
+        }
+      } catch {
+        // ignore JSON parse error
+      }
+      res.status(200).json({ ok: false, status: upstream.status, error: errMsg });
+      return;
+    }
+
+    let translation = '';
+    try {
+      const parsed = JSON.parse(rawText) as {
+        choices?: Array<{ message?: { content?: string | Array<{ text?: string }> } }>;
+      };
+      const content = parsed?.choices?.[0]?.message?.content;
+      if (typeof content === 'string') {
+        translation = content;
+      } else if (Array.isArray(content)) {
+        translation = content.map((p) => (typeof p?.text === 'string' ? p.text : '')).join('');
+      }
+      translation = translation.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+    } catch {
+      translation = '';
+    }
+
+    if (!translation) {
+      res.status(200).json({ ok: false, error: '模型返回内容为空。' });
+      return;
+    }
+    res.status(200).json({ ok: true, translation, model });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : '翻译请求失败';
+    res.status(200).json({
+      ok: false,
+      error: message.includes('abort') ? '翻译请求超时，请稍后重试。' : `翻译失败：${message}`,
+    });
+  }
+});
+
 app.post('/api/transcribe/proxy', async (req, res) => {
   try {
     const payload = (req.body || {}) as {

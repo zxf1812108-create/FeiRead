@@ -510,6 +510,32 @@ export async function hasStoredAsrToken(): Promise<boolean> {
   return val.length > 0;
 }
 
+// Hardware-backed / WebCrypto secure storage for optional inline translation token
+const SECRET_KEY_TRANSLATE_TOKEN = 'translate_service_token';
+
+export async function getStoredTranslateToken(): Promise<string> {
+  const val = await readSecretFromStore(SECRET_KEY_TRANSLATE_TOKEN);
+  return typeof val === 'string' ? val.trim() : '';
+}
+
+export async function saveStoredTranslateToken(token: string): Promise<boolean> {
+  const trimmed = (token || '').trim();
+  if (!trimmed) {
+    await deleteSecretFromStore(SECRET_KEY_TRANSLATE_TOKEN);
+    return true;
+  }
+  return persistSecretToStore(SECRET_KEY_TRANSLATE_TOKEN, trimmed);
+}
+
+export async function clearStoredTranslateToken(): Promise<void> {
+  await deleteSecretFromStore(SECRET_KEY_TRANSLATE_TOKEN);
+}
+
+export async function hasStoredTranslateToken(): Promise<boolean> {
+  const val = await getStoredTranslateToken();
+  return val.length > 0;
+}
+
 /**
  * Non-secret verifier hash (never the encryption password itself) so backups can
  * validate a user's re-entered password after restoring onto a new device.

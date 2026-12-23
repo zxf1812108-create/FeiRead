@@ -9,13 +9,14 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { CloudDownload, Copy, Wifi, X } from 'lucide-react';
+import { CloudDownload, Copy, Languages, Wifi, X } from 'lucide-react';
 import { ArticleDoc, ReadingNote } from '../types';
 import { extractLookupWord } from '../utils/mdict';
 import { extractNoteAnchorText, getActiveNotes } from '../utils/notes';
 import { isPureLatinQuotedBlock, splitLatinQuoteSegments } from '../utils/quoteTypography';
 import { DocImageBlock, DocImagePreviewPayload } from './DocImageBlock';
 import { DocOutlineModal } from './DocOutlineModal';
+import { TranslatePopover } from './TranslatePopover';
 import { BlockNode, formatBytes, parseDocumentBlocks, TocItem } from '../utils/textParser';
 import { StorageDirectoryConfig } from '../utils/storage';
 import {
@@ -822,12 +823,15 @@ export const MinimalDocView = forwardRef<MinimalDocViewHandle, MinimalDocViewPro
     previewImageRef.current = previewImage;
     const onOverlayOpenChangeRef = useRef(onOverlayOpenChange);
     onOverlayOpenChangeRef.current = onOverlayOpenChange;
+    const [translateText, setTranslateText] = useState<string | null>(null);
     useEffect(() => {
-      onOverlayOpenChangeRef.current?.(showOutline || Boolean(previewImage));
+      onOverlayOpenChangeRef.current?.(
+        showOutline || Boolean(previewImage) || Boolean(translateText)
+      );
       return () => {
         onOverlayOpenChangeRef.current?.(false);
       };
-    }, [showOutline, previewImage]);
+    }, [showOutline, previewImage, translateText]);
     const [copyPopover, setCopyPopover] = useState<CopyPopoverState | null>(null);
     const copyPopoverRef = useRef<CopyPopoverState | null>(null);
     copyPopoverRef.current = copyPopover;
@@ -2632,7 +2636,7 @@ export const MinimalDocView = forwardRef<MinimalDocViewHandle, MinimalDocViewPro
           ? (firstLineLeft + firstLineRight) / 2
           : (boundingRect.left + boundingRect.right) / 2;
       const vw = window.innerWidth || 360;
-      const halfPopupWidth = 46;
+      const halfPopupWidth = 88;
       const left = Math.min(
         vw - halfPopupWidth - 12,
         Math.max(halfPopupWidth + 12, Math.round(rawCenterX))
@@ -2740,6 +2744,32 @@ export const MinimalDocView = forwardRef<MinimalDocViewHandle, MinimalDocViewPro
       }
       lastSelectionClearedOnReleaseAtRef.current = performance.now();
       onCopyFeedbackRef.current?.(copied);
+    };
+
+    const handleTranslatePopoverClick = (e: React.MouseEvent<HTMLButtonElement>) => {
+      e.preventDefault();
+      e.stopPropagation();
+
+      const liveSel = window.getSelection()?.toString() || '';
+      const textToTranslate = (
+        liveSel ||
+        webCustomSelectionRef.current?.text ||
+        copyPopoverRef.current?.text ||
+        ''
+      )
+        .replace(/\u00AD/g, '')
+        .trim();
+      setCopyPopover(null);
+      clearWebCustomSelection();
+      try {
+        window.getSelection()?.removeAllRanges();
+      } catch {
+        // ignore
+      }
+      lastSelectionClearedOnReleaseAtRef.current = performance.now();
+      if (textToTranslate) {
+        setTranslateText(textToTranslate);
+      }
     };
 
     const cancelPendingSelectionClear = () => {
@@ -4819,7 +4849,7 @@ export const MinimalDocView = forwardRef<MinimalDocViewHandle, MinimalDocViewPro
                   : 'translate(-50%, 0)',
             }}
             onContextMenu={(e) => e.preventDefault()}
-            className="fixed z-40 select-none"
+            className="fixed z-40 select-none inline-flex items-center gap-1.5"
           >
             <button
               type="button"
@@ -4840,7 +4870,33 @@ export const MinimalDocView = forwardRef<MinimalDocViewHandle, MinimalDocViewPro
               <Copy className="w-3.5 h-3.5 text-[var(--fei-text-muted)]" strokeWidth={1.9} />
               <span>复制</span>
             </button>
+            <button
+              type="button"
+              onMouseDown={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+              }}
+              onPointerDown={(e) => {
+                e.stopPropagation();
+              }}
+              onTouchStart={(e) => {
+                e.stopPropagation();
+              }}
+              onClick={handleTranslatePopoverClick}
+              aria-label="翻译选中内容"
+              className="h-9 px-3.5 rounded-xl inline-flex items-center gap-1.5 bg-[var(--fei-bg-surface)] border-[1.5px] border-[var(--fei-modal-border)] text-[13px] font-medium text-[var(--fei-text-primary)] shadow-md dark:shadow-xl eink:shadow-none hover:bg-[var(--fei-bg-hover)] active:bg-[var(--fei-bg-selected)] transition-colors whitespace-nowrap select-none cursor-pointer"
+            >
+              <Languages className="w-3.5 h-3.5 text-[var(--fei-text-muted)]" strokeWidth={1.9} />
+              <span>翻译</span>
+            </button>
           </div>
+        )}
+
+        {translateText && (
+          <TranslatePopover
+            sourceText={translateText}
+            onClose={() => setTranslateText(null)}
+          />
         )}
 
         {showOutline && (
