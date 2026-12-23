@@ -51,7 +51,7 @@ export const TRANSLATE_PRESETS: Record<TranslatePresetId, TranslatePresetDefinit
     label: 'Groq',
     shortLabel: 'Groq',
     endpoint: 'https://api.groq.com/openai/v1/chat/completions',
-    model: 'llama-3.3-70b-versatile',
+    model: 'llama-3.1-8b-instant',
     hint: '响应极快，免费额度充裕（国内网络需代理）',
   },
   zhipu: {
@@ -244,11 +244,143 @@ export function extractChatTranslationText(raw: unknown): string {
   return text.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
 }
 
+function deriveModelsEndpoint(chatEndpoint: string): string {
+  const clean = (chatEndpoint || '').trim();
+  if (!clean) return '';
+  if (/\/chat\/completions\/?$/i.test(clean)) {
+    return clean.replace(/\/chat\/completions\/?$/i, '/models');
+  }
+  return '';
+}
+
+function isModelUnavailableError(msg: string): boolean {
+  const lower = (msg || '').toLowerCase();
+  return (
+    lower.includes('does not exist') ||
+    lower.includes('not have access') ||
+    lower.includes('model_not_found') ||
+    lower.includes('decommissioned') ||
+    lower.includes('not supported') ||
+    lower.includes('invalid model') ||
+    lower.includes('unknown model') ||
+    lower.includes('不存在') ||
+    lower.includes('无权') ||
+    lower.includes('http 404')
+  );
+}
+
+function isLikelyTextChatModel(id: string): boolean {
+  const lower = id.toLowerCase();
+  if (!lower) return false;
+  if (
+    /whisper|transcri|tts|audio|speech|orpheus|guard|safety|safeguard|embed|rerank|vision|image|flux|stable|sdxl|moderation|compound/.test(
+      lower
+    )
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function pickBestChatModel(models: string[], failedModel: string): string | null {
+  const failedLower = (failedModel || '').toLowerCase();
+  const candidates = models.filter(
+    (m) => m.toLowerCase() !== failedLower && isLikelyTextChatModel(m)
+  );
+  if (candidates.length === 0) return null;
+
+  const preferredPatterns: RegExp[] = [
+    /^llama-3\.1-8b-instant$/i,
+    /^llama-3\.3-70b-versatile$/i,
+    /^openai\/gpt-oss-20b$/i,
+    /^openai\/gpt-oss-120b$/i,
+    /^qwen\/qwen3-8b$/i,
+    /^qwen\/qwen2\.5-7b-instruct$/i,
+    /^qwen\/qwen3-32b$/i,
+    /qwen.*instruct/i,
+    /llama.*instant/i,
+    /llama.*versatile/i,
+    /glm-4-flash/i,
+    /deepseek-chat/i,
+    /flash/i,
+    /instruct/i,
+  ];
+  for (const pat of preferredPatterns) {
+    const hit = candidates.find((m) => pat.test(m));
+    if (hit) return hit;
+  }
+  return candidates[0];
+}
+
+function isNativePlatformSafe(): boolean {
+  try {
+    return Capacitor.isNativePlatform();
+  } catch {
+    return false;
+  }
+}
+
+export async function listAvailableTranslateModels(
+  config?: TranslateServiceConfig
+): Promise<{ ok: boolean; models: string[]; error?: string }> {
+  const cfg = config ?? loadTranslateConfig();
+  const target = await resolveTranslateTarget(cfg);
+  const modelsUrl = deriveModelsEndpoint(target.endpoint);
+  if (!modelsUrl) {
+    return { ok: false, models: [], error: '当前接口不支持自动查询模型列表' };
+  }
+  const isLocal = isLocalOrLanHttpUrl(target.endpoint);
+  if (!target.token && !isLocal) {
+    return { ok: false, models: [], error: '请先填写 API Key' };
+  }
+
+  try {
+    let rawModels: string[] = [];
+    if (!isNativePlatformSafe() && !isLocal) {
+      const resp = await fetch('/api/translate/models', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ endpoint: target.endpoint, token: target.token }),
+      });
+      const data = (await resp.json()) as { ok?: boolean; models?: string[]; error?: string };
+      if (!data.ok) {
+        return { ok: false, models: [], error: data.error || '查询模型列表失败' };
+      }
+      rawModels = Array.isArray(data.models) ? data.models : [];
+    } else {
+      const headers: Record<string, string> = {};
+      if (target.token) {
+        headers.Authorization = `Bearer ${target.token}`;
+      }
+      const resp = await fetch(modelsUrl, { method: 'GET', headers });
+      if (!resp.ok) {
+        return { ok: false, models: [], error: `查询模型失败（HTTP ${resp.status}）` };
+      }
+      const data = (await resp.json()) as { data?: Array<{ id?: string; active?: boolean }> };
+      if (Array.isArray(data.data)) {
+        rawModels = data.data
+          .filter((m) => m && typeof m.id === 'string' && m.active !== false)
+          .map((m) => String(m.id).trim())
+          .filter(Boolean);
+      }
+    }
+    const filtered = rawModels.filter(isLikelyTextChatModel).sort();
+    return { ok: true, models: filtered.length > 0 ? filtered : rawModels.sort() };
+  } catch (err) {
+    return {
+      ok: false,
+      models: [],
+      error: err instanceof Error ? err.message : '查询可用模型失败',
+    };
+  }
+}
+
 export interface TranslateTextResult {
   ok: boolean;
   translation: string;
   sourceLabel?: string;
   model?: string;
+  switchedModel?: boolean;
   needsConfig?: boolean;
   error?: string;
 }
@@ -298,51 +430,120 @@ export async function translateSelectedText(options: {
     };
   }
 
-  const isNative = (() => {
-    try {
-      return Capacitor.isNativePlatform();
-    } catch {
-      return false;
-    }
-  })();
-
+  const isNative = isNativePlatformSafe();
   const cappedText = cleanText.length > 8000 ? cleanText.slice(0, 8000) : cleanText;
 
-  // Web/Preview uses server-side proxy for public HTTPS endpoints to avoid CORS errors.
-  // Android native and LAN/local URLs call the endpoint directly.
-  if (!isNative && !isLocal) {
-    try {
-      const resp = await fetch('/api/translate/proxy', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          endpoint: target.endpoint,
-          token: target.token,
-          model: target.model,
-          prompt: target.prompt,
-          text: cappedText,
-        }),
-        signal: options.signal,
-      });
-      const data = (await resp.json()) as {
-        ok?: boolean;
-        translation?: string;
-        model?: string;
-        error?: string;
-      };
-      if (!data.ok || !data.translation) {
+  const invokeOnce = async (modelId: string): Promise<TranslateTextResult> => {
+    // Web/Preview uses server-side proxy for public HTTPS endpoints to avoid CORS errors.
+    // Android native and LAN/local URLs call the endpoint directly.
+    if (!isNative && !isLocal) {
+      try {
+        const resp = await fetch('/api/translate/proxy', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            endpoint: target.endpoint,
+            token: target.token,
+            model: modelId,
+            prompt: target.prompt,
+            text: cappedText,
+          }),
+          signal: options.signal,
+        });
+        const data = (await resp.json()) as {
+          ok?: boolean;
+          translation?: string;
+          model?: string;
+          error?: string;
+        };
+        if (!data.ok || !data.translation) {
+          return {
+            ok: false,
+            translation: '',
+            sourceLabel: target.sourceLabel,
+            error: data.error || '翻译服务未返回结果',
+          };
+        }
+        return {
+          ok: true,
+          translation: data.translation,
+          sourceLabel: target.sourceLabel,
+          model: data.model || modelId,
+        };
+      } catch (err) {
+        if (options.signal?.aborted) {
+          return { ok: false, translation: '', error: '已取消' };
+        }
         return {
           ok: false,
           translation: '',
           sourceLabel: target.sourceLabel,
-          error: data.error || '翻译服务未返回结果',
+          error: err instanceof Error ? err.message : '翻译请求失败',
+        };
+      }
+    }
+
+    try {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+      };
+      if (target.token) {
+        headers.Authorization = `Bearer ${target.token}`;
+      }
+      const resp = await fetch(target.endpoint, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          model: modelId,
+          temperature: 0.2,
+          max_tokens: 1500,
+          messages: [
+            { role: 'system', content: target.prompt },
+            { role: 'user', content: cappedText },
+          ],
+        }),
+        signal: options.signal,
+      });
+      const rawText = await resp.text();
+      if (!resp.ok) {
+        let msg = `翻译服务返回 HTTP ${resp.status}`;
+        try {
+          const parsedErr = JSON.parse(rawText) as {
+            error?: string | { message?: string };
+            message?: string;
+          };
+          if (typeof parsedErr.error === 'string' && parsedErr.error) {
+            msg = parsedErr.error;
+          } else if (parsedErr.error && typeof parsedErr.error === 'object' && parsedErr.error.message) {
+            msg = parsedErr.error.message;
+          } else if (parsedErr.message) {
+            msg = parsedErr.message;
+          }
+        } catch {
+          // ignore JSON parse error
+        }
+        return {
+          ok: false,
+          translation: '',
+          sourceLabel: target.sourceLabel,
+          error: msg,
+        };
+      }
+      const parsed = JSON.parse(rawText) as unknown;
+      const translation = extractChatTranslationText(parsed);
+      if (!translation) {
+        return {
+          ok: false,
+          translation: '',
+          sourceLabel: target.sourceLabel,
+          error: '模型返回内容为空',
         };
       }
       return {
         ok: true,
-        translation: data.translation,
+        translation,
         sourceLabel: target.sourceLabel,
-        model: data.model || target.model,
+        model: modelId,
       };
     } catch (err) {
       if (options.signal?.aborted) {
@@ -352,85 +553,37 @@ export async function translateSelectedText(options: {
         ok: false,
         translation: '',
         sourceLabel: target.sourceLabel,
-        error: err instanceof Error ? err.message : '翻译请求失败',
+        error:
+          err instanceof Error
+            ? err.message
+            : '直连翻译服务失败，请检查网络或跨域设置',
       };
+    }
+  };
+
+  const firstRes = await invokeOnce(target.model);
+  if (firstRes.ok || options.signal?.aborted) {
+    return firstRes;
+  }
+
+  // If the selected model is unavailable/deprecated on this user's account, auto-discover
+  // an active text model from `/models` and retry once seamlessly.
+  if (firstRes.error && isModelUnavailableError(firstRes.error)) {
+    const modelList = await listAvailableTranslateModels(cfg);
+    if (!options.signal?.aborted && modelList.ok && modelList.models.length > 0) {
+      const fallbackModel = pickBestChatModel(modelList.models, target.model);
+      if (fallbackModel) {
+        const retryRes = await invokeOnce(fallbackModel);
+        if (retryRes.ok) {
+          return {
+            ...retryRes,
+            model: fallbackModel,
+            switchedModel: true,
+          };
+        }
+      }
     }
   }
 
-  try {
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-    };
-    if (target.token) {
-      headers.Authorization = `Bearer ${target.token}`;
-    }
-    const resp = await fetch(target.endpoint, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        model: target.model,
-        temperature: 0.2,
-        max_tokens: 1500,
-        messages: [
-          { role: 'system', content: target.prompt },
-          { role: 'user', content: cappedText },
-        ],
-      }),
-      signal: options.signal,
-    });
-    const rawText = await resp.text();
-    if (!resp.ok) {
-      let msg = `翻译服务返回 HTTP ${resp.status}`;
-      try {
-        const parsedErr = JSON.parse(rawText) as {
-          error?: string | { message?: string };
-          message?: string;
-        };
-        if (typeof parsedErr.error === 'string' && parsedErr.error) {
-          msg = parsedErr.error;
-        } else if (parsedErr.error && typeof parsedErr.error === 'object' && parsedErr.error.message) {
-          msg = parsedErr.error.message;
-        } else if (parsedErr.message) {
-          msg = parsedErr.message;
-        }
-      } catch {
-        // ignore JSON parse error
-      }
-      return {
-        ok: false,
-        translation: '',
-        sourceLabel: target.sourceLabel,
-        error: msg,
-      };
-    }
-    const parsed = JSON.parse(rawText) as unknown;
-    const translation = extractChatTranslationText(parsed);
-    if (!translation) {
-      return {
-        ok: false,
-        translation: '',
-        sourceLabel: target.sourceLabel,
-        error: '模型返回内容为空',
-      };
-    }
-    return {
-      ok: true,
-      translation,
-      sourceLabel: target.sourceLabel,
-      model: target.model,
-    };
-  } catch (err) {
-    if (options.signal?.aborted) {
-      return { ok: false, translation: '', error: '已取消' };
-    }
-    return {
-      ok: false,
-      translation: '',
-      sourceLabel: target.sourceLabel,
-      error:
-        err instanceof Error
-          ? err.message
-          : '直连翻译服务失败，请检查网络或跨域设置',
-    };
-  }
+  return firstRes;
 }

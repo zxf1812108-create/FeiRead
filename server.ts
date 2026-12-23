@@ -320,6 +320,60 @@ app.post('/api/translate/proxy', async (req, res) => {
   }
 });
 
+app.post('/api/translate/models', async (req, res) => {
+  try {
+    const payload = (req.body || {}) as { endpoint?: string; token?: string };
+    const endpoint = typeof payload.endpoint === 'string' ? payload.endpoint.trim() : '';
+    if (!endpoint) {
+      res.status(400).json({ ok: false, models: [], error: '缺少接口地址。' });
+      return;
+    }
+    if (!isAllowedWebDavUrl(endpoint)) {
+      res.status(400).json({ ok: false, models: [], error: '仅支持公网 HTTPS 接口地址。' });
+      return;
+    }
+    const modelsUrl = endpoint.replace(/\/chat\/completions\/?$/i, '/models');
+    const headers: Record<string, string> = {
+      'User-Agent': 'FeiRead-Web-Translate/1.0',
+    };
+    if (typeof payload.token === 'string' && payload.token.trim()) {
+      headers.Authorization = `Bearer ${payload.token.trim()}`;
+    }
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 15_000);
+    const upstream = await fetch(modelsUrl, {
+      method: 'GET',
+      headers,
+      signal: controller.signal,
+    });
+    clearTimeout(timeoutId);
+    const rawText = await upstream.text();
+    if (!upstream.ok) {
+      res.status(200).json({ ok: false, models: [], error: `查询模型失败（HTTP ${upstream.status}）` });
+      return;
+    }
+    let models: string[] = [];
+    try {
+      const parsed = JSON.parse(rawText) as { data?: Array<{ id?: string; active?: boolean }> };
+      if (Array.isArray(parsed.data)) {
+        models = parsed.data
+          .filter((m) => m && typeof m.id === 'string' && m.active !== false)
+          .map((m) => String(m.id).trim())
+          .filter(Boolean);
+      }
+    } catch {
+      models = [];
+    }
+    res.status(200).json({ ok: true, models });
+  } catch (err) {
+    res.status(200).json({
+      ok: false,
+      models: [],
+      error: err instanceof Error ? err.message : '查询可用模型失败',
+    });
+  }
+});
+
 app.post('/api/transcribe/proxy', async (req, res) => {
   try {
     const payload = (req.body || {}) as {

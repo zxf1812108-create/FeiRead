@@ -9,6 +9,7 @@ import {
 import { loadAsrConfig } from '../utils/audioTranscription';
 import {
   DEFAULT_TRANSLATE_PROMPT,
+  listAvailableTranslateModels,
   loadTranslateConfig,
   saveTranslateConfig,
   TRANSLATE_PRESET_ORDER,
@@ -40,6 +41,9 @@ export const TranslatePopover: React.FC<TranslatePopoverProps> = ({
   const [hasAsrToken, setHasAsrToken] = useState(false);
   const [tokenDraft, setTokenDraft] = useState('');
   const [showTokenText, setShowTokenText] = useState(false);
+  const [detectedModels, setDetectedModels] = useState<string[]>([]);
+  const [detectingModels, setDetectingModels] = useState(false);
+  const [detectError, setDetectError] = useState('');
 
   const abortRef = useRef<AbortController | null>(null);
   const cardRef = useRef<HTMLDivElement>(null);
@@ -76,6 +80,11 @@ export const TranslatePopover: React.FC<TranslatePopoverProps> = ({
       }
       if (res.ok) {
         setTranslation(res.translation);
+        if (res.switchedModel && res.model) {
+          const updated: TranslateServiceConfig = { ...cfgToUse, model: res.model };
+          saveTranslateConfig(updated);
+          setConfig(updated);
+        }
       } else {
         setError(res.error || '翻译失败');
         setNeedsConfig(Boolean(res.needsConfig));
@@ -115,6 +124,27 @@ export const TranslatePopover: React.FC<TranslatePopoverProps> = ({
         presetId === 'custom' && prev.preset === 'custom' ? prev.endpoint : def.endpoint,
       model: def.model,
     }));
+    setDetectedModels([]);
+    setDetectError('');
+  };
+
+  const handleDetectModels = async () => {
+    const trimmedToken = tokenDraft.trim();
+    if (trimmedToken) {
+      await saveStoredTranslateToken(trimmedToken);
+      setTokenDraft('');
+      setHasOwnToken(true);
+    }
+    setDetectingModels(true);
+    setDetectError('');
+    const res = await listAvailableTranslateModels(config);
+    setDetectingModels(false);
+    if (res.ok && res.models.length > 0) {
+      setDetectedModels(res.models.slice(0, 12));
+    } else {
+      setDetectedModels([]);
+      setDetectError(res.error || '未检测到可用文本模型');
+    }
   };
 
   const handleSaveAndTranslate = async () => {
@@ -291,7 +321,17 @@ export const TranslatePopover: React.FC<TranslatePopoverProps> = ({
               )}
 
               <div className="space-y-1">
-                <label className="block text-[12px] text-[var(--fei-text-muted)]">模型名称</label>
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-[12px] text-[var(--fei-text-muted)]">模型名称</label>
+                  <button
+                    type="button"
+                    disabled={detectingModels}
+                    onClick={() => void handleDetectModels()}
+                    className="text-[11.5px] text-[var(--fei-text-muted)] hover:text-[var(--fei-text-primary)] disabled:opacity-50 cursor-pointer"
+                  >
+                    {detectingModels ? '检测中…' : '检测可用模型'}
+                  </button>
+                </div>
                 <input
                   type="text"
                   value={config.model}
@@ -299,6 +339,27 @@ export const TranslatePopover: React.FC<TranslatePopoverProps> = ({
                   placeholder={modelPlaceholder}
                   className="w-full h-9 px-2.5 rounded-lg bg-[var(--fei-bg)] border border-[var(--fei-border)] text-[12.5px] text-[var(--fei-text-primary)] focus:outline-none focus:border-[var(--fei-text-primary)]"
                 />
+                {detectError && (
+                  <div className="text-[11.5px] text-[var(--fei-text-muted)]">{detectError}</div>
+                )}
+                {detectedModels.length > 0 && (
+                  <div className="flex flex-wrap gap-1 pt-0.5">
+                    {detectedModels.map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => setConfig((prev) => ({ ...prev, model: m }))}
+                        className={`px-2 py-0.5 rounded-md text-[11px] border transition-colors cursor-pointer ${
+                          config.model === m
+                            ? 'bg-[var(--fei-bg-selected)] border-[var(--fei-text-primary)] text-[var(--fei-text-primary)]'
+                            : 'border-[var(--fei-border)] text-[var(--fei-text-muted)] hover:text-[var(--fei-text-primary)] hover:bg-[var(--fei-bg-hover)]'
+                        }`}
+                      >
+                        {m}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
 
               <div className="space-y-1">

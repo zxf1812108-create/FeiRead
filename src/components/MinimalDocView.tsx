@@ -4849,7 +4849,7 @@ export const MinimalDocView = forwardRef<MinimalDocViewHandle, MinimalDocViewPro
                   : 'translate(-50%, 0)',
             }}
             onContextMenu={(e) => e.preventDefault()}
-            className="fixed z-40 select-none inline-flex items-center gap-1.5"
+            className="fixed z-40 select-none inline-flex items-center h-9 rounded-xl overflow-hidden bg-[var(--fei-bg-surface)] border-[1.5px] border-[var(--fei-modal-border)] shadow-md dark:shadow-xl eink:shadow-none"
           >
             <button
               type="button"
@@ -4865,11 +4865,15 @@ export const MinimalDocView = forwardRef<MinimalDocViewHandle, MinimalDocViewPro
               }}
               onClick={handleCopyPopoverClick}
               aria-label="复制选中内容"
-              className="h-9 px-3.5 rounded-xl inline-flex items-center gap-1.5 bg-[var(--fei-bg-surface)] border-[1.5px] border-[var(--fei-modal-border)] text-[13px] font-medium text-[var(--fei-text-primary)] shadow-md dark:shadow-xl eink:shadow-none hover:bg-[var(--fei-bg-hover)] active:bg-[var(--fei-bg-selected)] transition-colors whitespace-nowrap select-none cursor-pointer"
+              className="h-full px-3.5 inline-flex items-center gap-1.5 text-[13px] font-medium text-[var(--fei-text-primary)] hover:bg-[var(--fei-bg-hover)] active:bg-[var(--fei-bg-selected)] transition-colors whitespace-nowrap select-none cursor-pointer"
             >
               <Copy className="w-3.5 h-3.5 text-[var(--fei-text-muted)]" strokeWidth={1.9} />
               <span>复制</span>
             </button>
+            <span
+              aria-hidden="true"
+              className="h-4 w-px bg-[var(--fei-border)] shrink-0"
+            />
             <button
               type="button"
               onMouseDown={(e) => {
@@ -4884,7 +4888,7 @@ export const MinimalDocView = forwardRef<MinimalDocViewHandle, MinimalDocViewPro
               }}
               onClick={handleTranslatePopoverClick}
               aria-label="翻译选中内容"
-              className="h-9 px-3.5 rounded-xl inline-flex items-center gap-1.5 bg-[var(--fei-bg-surface)] border-[1.5px] border-[var(--fei-modal-border)] text-[13px] font-medium text-[var(--fei-text-primary)] shadow-md dark:shadow-xl eink:shadow-none hover:bg-[var(--fei-bg-hover)] active:bg-[var(--fei-bg-selected)] transition-colors whitespace-nowrap select-none cursor-pointer"
+              className="h-full px-3.5 inline-flex items-center gap-1.5 text-[13px] font-medium text-[var(--fei-text-primary)] hover:bg-[var(--fei-bg-hover)] active:bg-[var(--fei-bg-selected)] transition-colors whitespace-nowrap select-none cursor-pointer"
             >
               <Languages className="w-3.5 h-3.5 text-[var(--fei-text-muted)]" strokeWidth={1.9} />
               <span>翻译</span>
