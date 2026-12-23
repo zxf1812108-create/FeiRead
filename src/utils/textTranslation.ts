@@ -90,8 +90,33 @@ export const TRANSLATE_PRESET_ORDER: TranslatePresetId[] = [
 ];
 
 const TRANSLATE_CONFIG_KEY = 'feiread_translate_config_v1';
+const TRANSLATE_DEFAULT_PROMPT_KEY = 'feiread_translate_default_prompt_v1';
+
+export function loadDefaultTranslatePrompt(): string {
+  try {
+    const raw = localStorage.getItem(TRANSLATE_DEFAULT_PROMPT_KEY);
+    if (typeof raw === 'string' && raw.trim()) {
+      return raw.trim();
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return DEFAULT_TRANSLATE_PROMPT;
+}
+
+export function saveDefaultTranslatePrompt(prompt: string): string {
+  const cleaned = prompt.trim();
+  if (!cleaned) return loadDefaultTranslatePrompt();
+  try {
+    localStorage.setItem(TRANSLATE_DEFAULT_PROMPT_KEY, cleaned);
+  } catch {
+    // ignore storage errors
+  }
+  return cleaned;
+}
 
 export function loadTranslateConfig(): TranslateServiceConfig {
+  const defaultPrompt = loadDefaultTranslatePrompt();
   try {
     const raw = localStorage.getItem(TRANSLATE_CONFIG_KEY);
     if (raw) {
@@ -114,7 +139,7 @@ export function loadTranslateConfig(): TranslateServiceConfig {
         prompt:
           typeof parsed.prompt === 'string' && parsed.prompt.trim()
             ? parsed.prompt.trim()
-            : DEFAULT_TRANSLATE_PROMPT,
+            : defaultPrompt,
       };
     }
   } catch {
@@ -124,7 +149,7 @@ export function loadTranslateConfig(): TranslateServiceConfig {
     preset: 'reuse-asr',
     endpoint: '',
     model: '',
-    prompt: DEFAULT_TRANSLATE_PROMPT,
+    prompt: defaultPrompt,
   };
 }
 
@@ -175,7 +200,7 @@ export interface ResolvedTranslateTarget {
 export async function resolveTranslateTarget(
   cfg: TranslateServiceConfig
 ): Promise<ResolvedTranslateTarget> {
-  const prompt = (cfg.prompt || '').trim() || DEFAULT_TRANSLATE_PROMPT;
+  const prompt = (cfg.prompt || '').trim() || loadDefaultTranslatePrompt();
   const ownToken = await getStoredTranslateToken();
   const asrCfg = loadAsrConfig();
   const asrToken = await getStoredAsrToken();

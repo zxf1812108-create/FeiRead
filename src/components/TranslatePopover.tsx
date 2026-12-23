@@ -8,9 +8,10 @@ import {
 } from '../utils/secureSecret';
 import { loadAsrConfig } from '../utils/audioTranscription';
 import {
-  DEFAULT_TRANSLATE_PROMPT,
   listAvailableTranslateModels,
+  loadDefaultTranslatePrompt,
   loadTranslateConfig,
+  saveDefaultTranslatePrompt,
   saveTranslateConfig,
   TRANSLATE_PRESET_ORDER,
   TRANSLATE_PRESETS,
@@ -65,6 +66,7 @@ export const TranslatePopover: React.FC<TranslatePopoverProps> = ({
   const [needsConfig, setNeedsConfig] = useState(false);
   const [copied, setCopied] = useState(false);
   const [promptCopied, setPromptCopied] = useState(false);
+  const [promptDefaultSaved, setPromptDefaultSaved] = useState(false);
   const [confirmClearPrompt, setConfirmClearPrompt] = useState(false);
 
   const [hasOwnToken, setHasOwnToken] = useState(false);
@@ -191,7 +193,7 @@ export const TranslatePopover: React.FC<TranslatePopoverProps> = ({
       preset: config.preset,
       endpoint: config.endpoint.trim(),
       model: config.model.trim(),
-      prompt: config.prompt.trim() || DEFAULT_TRANSLATE_PROMPT,
+      prompt: config.prompt.trim() || loadDefaultTranslatePrompt(),
     };
     saveTranslateConfig(nextCfg);
     setConfig(nextCfg);
@@ -246,10 +248,25 @@ export const TranslatePopover: React.FC<TranslatePopoverProps> = ({
 
   const handleConfirmClearPrompt = () => {
     setConfig((prev) => ({ ...prev, prompt: '' }));
+    setPromptDefaultSaved(false);
     setConfirmClearPrompt(false);
     window.requestAnimationFrame(() => {
       promptTextareaRef.current?.focus();
     });
+  };
+
+  const handleDefaultPromptAction = () => {
+    setConfirmClearPrompt(false);
+    const trimmed = config.prompt.trim();
+    if (trimmed) {
+      const saved = saveDefaultTranslatePrompt(trimmed);
+      setConfig((prev) => ({ ...prev, prompt: saved }));
+      setPromptDefaultSaved(true);
+      window.setTimeout(() => setPromptDefaultSaved(false), 1600);
+    } else {
+      setPromptDefaultSaved(false);
+      setConfig((prev) => ({ ...prev, prompt: loadDefaultTranslatePrompt() }));
+    }
   };
 
   const handleBodyPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -574,13 +591,14 @@ export const TranslatePopover: React.FC<TranslatePopoverProps> = ({
                       </button>
                       <button
                         type="button"
-                        onClick={() => {
-                          setConfirmClearPrompt(false);
-                          setConfig((prev) => ({ ...prev, prompt: DEFAULT_TRANSLATE_PROMPT }));
-                        }}
+                        onClick={handleDefaultPromptAction}
                         className="text-[11.5px] text-[var(--fei-text-muted)] hover:text-[var(--fei-text-primary)] cursor-pointer"
                       >
-                        恢复默认
+                        {config.prompt.trim()
+                          ? promptDefaultSaved
+                            ? '已设为默认'
+                            : '设为默认'
+                          : '恢复默认'}
                       </button>
                     </div>
                   )}
@@ -591,6 +609,7 @@ export const TranslatePopover: React.FC<TranslatePopoverProps> = ({
                   value={config.prompt}
                   onChange={(e) => {
                     if (confirmClearPrompt) setConfirmClearPrompt(false);
+                    if (promptDefaultSaved) setPromptDefaultSaved(false);
                     setConfig((prev) => ({ ...prev, prompt: e.target.value }));
                   }}
                   className="w-full p-2.5 rounded-lg bg-[var(--fei-bg)] border border-[var(--fei-border)] text-[12.5px] leading-relaxed text-[var(--fei-text-primary)] resize-none focus:outline-none focus:border-[var(--fei-text-primary)]"
