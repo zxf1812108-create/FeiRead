@@ -19,17 +19,43 @@ import {
   translateSelectedText,
 } from '../utils/textTranslation';
 
+import { isPureLatinQuotedBlock, splitLatinQuoteSegments } from '../utils/quoteTypography';
+
+function renderQuoteTypographyText(text: string): React.ReactNode {
+  const segments = splitLatinQuoteSegments(text);
+  if (!segments) return text;
+  if (segments.length === 1) {
+    return segments[0].latin ? (
+      <span className="font-latin-punct">{segments[0].text}</span>
+    ) : (
+      segments[0].text
+    );
+  }
+  return segments.map((seg, i) =>
+    seg.latin ? (
+      <span key={i} className="font-latin-punct">
+        {seg.text}
+      </span>
+    ) : (
+      <React.Fragment key={i}>{seg.text}</React.Fragment>
+    )
+  );
+}
+
 interface TranslatePopoverProps {
   sourceText: string;
+  fontSize?: number;
   onClose: () => void;
   renderMarkdown?: (markdown: string) => React.ReactNode;
 }
 
 export const TranslatePopover: React.FC<TranslatePopoverProps> = ({
   sourceText,
+  fontSize = 16,
   onClose,
   renderMarkdown,
 }) => {
+  const popupFontSize = Math.max(12, Math.round(fontSize - 2));
   const [config, setConfig] = useState<TranslateServiceConfig>(() => loadTranslateConfig());
   const [showSettings, setShowSettings] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -49,6 +75,8 @@ export const TranslatePopover: React.FC<TranslatePopoverProps> = ({
 
   const abortRef = useRef<AbortController | null>(null);
   const cardRef = useRef<HTMLDivElement>(null);
+  const bodyScrollRef = useRef<HTMLDivElement>(null);
+  const pointerDownPosRef = useRef<{ x: number; y: number } | null>(null);
 
   const asrPreset = loadAsrConfig().preset;
 
@@ -185,6 +213,55 @@ export const TranslatePopover: React.FC<TranslatePopoverProps> = ({
     }
   };
 
+  const handleBodyPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    pointerDownPosRef.current = { x: e.clientX, y: e.clientY };
+  };
+
+  const handleBodyClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    const down = pointerDownPosRef.current;
+    pointerDownPosRef.current = null;
+    if (showSettings) return;
+    if (down && Math.hypot(e.clientX - down.x, e.clientY - down.y) > 10) {
+      return;
+    }
+
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('button, a, input, textarea, select, label, summary, [role="button"]')) {
+      return;
+    }
+
+    const scrollEl = bodyScrollRef.current;
+    if (!scrollEl) return;
+
+    const sel = window.getSelection();
+    if (
+      sel &&
+      !sel.isCollapsed &&
+      sel.toString().length > 0 &&
+      sel.anchorNode &&
+      scrollEl.contains(sel.anchorNode)
+    ) {
+      return;
+    }
+
+    const rect = scrollEl.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const xRatio = (e.clientX - rect.left) / rect.width;
+    const pageStep = Math.max(60, scrollEl.clientHeight - Math.round(popupFontSize * 1.4));
+
+    if (xRatio < 1 / 3) {
+      const nextTop = Math.max(0, scrollEl.scrollTop - pageStep);
+      scrollEl.scrollTop = nextTop;
+    } else if (xRatio >= 2 / 3) {
+      const maxTop = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
+      const nextTop = Math.min(maxTop, scrollEl.scrollTop + pageStep);
+      scrollEl.scrollTop = nextTop;
+    } else {
+      e.stopPropagation();
+      onClose();
+    }
+  };
+
   const activePresetDef = TRANSLATE_PRESETS[config.preset];
   const canAutoReuseAsr =
     hasAsrToken &&
@@ -200,6 +277,10 @@ export const TranslatePopover: React.FC<TranslatePopoverProps> = ({
           ? TRANSLATE_PRESETS.groq.model
           : '输入模型名称'
       : activePresetDef.model || '输入模型名称';
+
+  const trimmedSource = sourceText.trim();
+  const sourcePureLatin = isPureLatinQuotedBlock(trimmedSource);
+  const translationPureLatin = !renderMarkdown && isPureLatinQuotedBlock(translation);
 
   return (
     <div
@@ -266,7 +347,12 @@ export const TranslatePopover: React.FC<TranslatePopoverProps> = ({
         </div>
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto px-4 py-3 space-y-3">
+        <div
+          ref={bodyScrollRef}
+          onPointerDown={handleBodyPointerDown}
+          onClick={handleBodyClick}
+          className="flex-1 overflow-y-auto px-4 py-3 space-y-3"
+        >
           {showSettings ? (
             <div className="space-y-3 text-[13px]">
               <div className="space-y-1.5">
@@ -449,8 +535,10 @@ export const TranslatePopover: React.FC<TranslatePopoverProps> = ({
           ) : (
             <>
               {/* Compact source snippet */}
-              <div className="text-[12.5px] leading-snug text-[var(--fei-text-muted)] line-clamp-2 border-l-2 border-[var(--fei-border)] pl-2.5">
-                {sourceText.trim()}
+              <div
+                className={`text-[12.5px] leading-snug text-[var(--fei-text-muted)] line-clamp-2 border-l-2 border-[var(--fei-border)] pl-2.5 ${sourcePureLatin ? 'font-latin-punct' : ''}`}
+              >
+                {sourcePureLatin ? trimmedSource : renderQuoteTypographyText(trimmedSource)}
               </div>
 
               {loading ? (
@@ -484,12 +572,18 @@ export const TranslatePopover: React.FC<TranslatePopoverProps> = ({
                   </div>
                 </div>
               ) : renderMarkdown ? (
-                <div className="font-doc-body text-[var(--fei-text-primary)] break-words select-text">
+                <div
+                  style={{ fontSize: `${popupFontSize}px` }}
+                  className="font-doc-body leading-[1.6] text-[var(--fei-text-primary)] break-words select-text"
+                >
                   {renderMarkdown(translation)}
                 </div>
               ) : (
-                <div className="font-doc-body text-[var(--fei-text-primary)] whitespace-pre-wrap break-words select-text">
-                  {translation}
+                <div
+                  style={{ fontSize: `${popupFontSize}px` }}
+                  className={`font-doc-body leading-[1.6] text-[var(--fei-text-primary)] whitespace-pre-wrap break-words select-text ${translationPureLatin ? 'font-latin-punct' : ''}`}
+                >
+                  {translationPureLatin ? translation : renderQuoteTypographyText(translation)}
                 </div>
               )}
             </>

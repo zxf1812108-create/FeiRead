@@ -4849,7 +4849,7 @@ export const MinimalDocView = forwardRef<MinimalDocViewHandle, MinimalDocViewPro
                   : 'translate(-50%, 0)',
             }}
             onContextMenu={(e) => e.preventDefault()}
-            className="fixed z-40 select-none inline-flex items-center h-9 rounded-xl overflow-hidden bg-[var(--fei-bg-surface)] border-[1.5px] border-[var(--fei-modal-border)] shadow-md dark:shadow-xl eink:shadow-none"
+            className="fixed z-40 select-none inline-flex items-center p-[2px] rounded-[10px] bg-[var(--fei-selbar-bg)] border border-[var(--fei-selbar-border)] border-[length:var(--fei-selbar-border-width)] shadow-[var(--fei-selbar-shadow)] eink:shadow-none"
           >
             <button
               type="button"
@@ -4865,14 +4865,14 @@ export const MinimalDocView = forwardRef<MinimalDocViewHandle, MinimalDocViewPro
               }}
               onClick={handleCopyPopoverClick}
               aria-label="复制选中内容"
-              className="h-full px-3.5 inline-flex items-center gap-1.5 text-[13px] font-medium text-[var(--fei-text-primary)] hover:bg-[var(--fei-bg-hover)] active:bg-[var(--fei-bg-selected)] transition-colors whitespace-nowrap select-none cursor-pointer"
+              className="rounded-[7px] px-3 py-2 inline-flex items-center gap-1.5 text-[13px] font-medium leading-none text-[var(--fei-selbar-text)] hover:bg-black/5 dark:hover:bg-white/10 active:bg-black/10 dark:active:bg-white/15 eink:hover:bg-transparent eink:active:bg-transparent eink:[-webkit-tap-highlight-color:transparent] transition-colors eink:transition-none whitespace-nowrap select-none cursor-pointer"
             >
-              <Copy className="w-3.5 h-3.5 text-[var(--fei-text-muted)]" strokeWidth={1.9} />
+              <Copy className="w-3.5 h-3.5 shrink-0 opacity-80 eink:opacity-100" strokeWidth={1.9} />
               <span>复制</span>
             </button>
             <span
               aria-hidden="true"
-              className="h-4 w-px bg-[var(--fei-border)] shrink-0"
+              className="w-[0.5px] h-4 bg-[var(--fei-selbar-divider)] shrink-0"
             />
             <button
               type="button"
@@ -4888,9 +4888,9 @@ export const MinimalDocView = forwardRef<MinimalDocViewHandle, MinimalDocViewPro
               }}
               onClick={handleTranslatePopoverClick}
               aria-label="翻译选中内容"
-              className="h-full px-3.5 inline-flex items-center gap-1.5 text-[13px] font-medium text-[var(--fei-text-primary)] hover:bg-[var(--fei-bg-hover)] active:bg-[var(--fei-bg-selected)] transition-colors whitespace-nowrap select-none cursor-pointer"
+              className="rounded-[7px] px-3 py-2 inline-flex items-center gap-1.5 text-[13px] font-medium leading-none text-[var(--fei-selbar-text)] hover:bg-black/5 dark:hover:bg-white/10 active:bg-black/10 dark:active:bg-white/15 eink:hover:bg-transparent eink:active:bg-transparent eink:[-webkit-tap-highlight-color:transparent] transition-colors eink:transition-none whitespace-nowrap select-none cursor-pointer"
             >
-              <Languages className="w-3.5 h-3.5 text-[var(--fei-text-muted)]" strokeWidth={1.9} />
+              <Languages className="w-3.5 h-3.5 shrink-0 opacity-80 eink:opacity-100" strokeWidth={1.9} />
               <span>翻译</span>
             </button>
           </div>
@@ -4899,6 +4899,7 @@ export const MinimalDocView = forwardRef<MinimalDocViewHandle, MinimalDocViewPro
         {translateText && (
           <TranslatePopover
             sourceText={translateText}
+            fontSize={fontSize}
             onClose={() => setTranslateText(null)}
             renderMarkdown={(md) => {
               const normalized = md.replace(/^[ \t]*•[ \t]+/gm, '- ');

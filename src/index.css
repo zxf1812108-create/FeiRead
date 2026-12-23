@@ -49,6 +49,12 @@
     --fei-switch-thumb-off: #8D8B84;
     --fei-switch-track-on: #6B6A64;
     --fei-switch-thumb-on: #F7F6F2;
+    --fei-selbar-bg: #E4DFD4;
+    --fei-selbar-border: #DDD8CE;
+    --fei-selbar-border-width: 1px;
+    --fei-selbar-divider: rgba(221, 216, 206, 0.7);
+    --fei-selbar-text: #2C2A27;
+    --fei-selbar-shadow: 0 3px 10px -1px rgba(0, 0, 0, 0.16), 0 1px 4px 0 rgba(0, 0, 0, 0.1);
   }
 
   html.dark {
@@ -76,6 +82,12 @@
     --fei-switch-thumb-off: #787878;
     --fei-switch-track-on: #5C5C5C;
     --fei-switch-thumb-on: #E0E0E0;
+    --fei-selbar-bg: #30302B;
+    --fei-selbar-border: #30302C;
+    --fei-selbar-border-width: 1px;
+    --fei-selbar-divider: rgba(48, 48, 44, 0.7);
+    --fei-selbar-text: #CECEC7;
+    --fei-selbar-shadow: 0 4px 12px -1px rgba(0, 0, 0, 0.42), 0 2px 4px 0 rgba(0, 0, 0, 0.28);
   }
 
   html.eink {
@@ -103,6 +115,12 @@
     --fei-switch-thumb-off: #595959;
     --fei-switch-track-on: #595959;
     --fei-switch-thumb-on: #FFFFFF;
+    --fei-selbar-bg: #FFFFFF;
+    --fei-selbar-border: #000000;
+    --fei-selbar-border-width: 1.5px;
+    --fei-selbar-divider: #555555;
+    --fei-selbar-text: #000000;
+    --fei-selbar-shadow: none;
   }
 
   *,

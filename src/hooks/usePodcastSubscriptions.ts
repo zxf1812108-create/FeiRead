@@ -804,9 +804,17 @@ export function usePodcastSubscriptions({
               continue;
             }
 
-            // Filter by configured fetchRangeDays (0 = unlimited).
-            // Pending transcript retries (7-day TTL) and undated entries pass through.
-            if (!isPendingRetry && podcastRangeDays > 0 && hasValidEpPub && parsedEpPubMs < rangeCutoffMs) {
+            // Filter by configured fetchRangeDays (0 = unlimited), including pending transcript retries
+            // so narrowing the range immediately stops importing older episodes. Undated entries pass through.
+            if (podcastRangeDays > 0 && hasValidEpPub && parsedEpPubMs < rangeCutoffMs) {
+              if (isPendingRetry) {
+                if (pendingTranscriptsRef.current[podcastId]?.[ep.guid]) {
+                  persistPendingTranscripts(
+                    removePendingPodcastTranscript(pendingTranscriptsRef.current, podcastId, ep.guid)
+                  );
+                }
+                remainingPendingGuids.delete(ep.guid);
+              }
               continue;
             }
 
