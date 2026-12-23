@@ -26,8 +26,17 @@ export interface TranslatePresetDefinition {
   hint: string;
 }
 
-export const DEFAULT_TRANSLATE_PROMPT =
-  '请将以下内容准确、自然地翻译成简体中文。如果只是单词或短语，请给出常用释义和简要说明；直接输出结果，不要多余寒暄。';
+export const DEFAULT_TRANSLATE_PROMPT = [
+  '请将以下英文准确、自然地翻译成简体中文。',
+  '输出格式：',
+  '1. 第一段直接给出中文译文，不要加“译文：”等前缀或多余寒暄。',
+  '2. 译文后空一行，仅在确实存在以下内容时，用无序列表简要解释：',
+  '- 无法直译或容易误解的习语、俗语、固定短语（如动词短语、俚语、文化典故）。',
+  '- b2和c1级别难词、熟词僻义。',
+  '- 忽略常见基础词和简单组合词。',
+  '- 格式为：`- **词/短语**：简短中文释义（习语/俗语可顺带点出本义或语境，1句话内）`。',
+  '- 对于c2及以上级别难词，从词根和词源角度解释其含义',
+].join('\n');
 
 export const TRANSLATE_PRESETS: Record<TranslatePresetId, TranslatePresetDefinition> = {
   'reuse-asr': {
