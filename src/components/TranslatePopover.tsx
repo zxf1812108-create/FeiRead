@@ -22,11 +22,13 @@ import {
 interface TranslatePopoverProps {
   sourceText: string;
   onClose: () => void;
+  renderMarkdown?: (markdown: string) => React.ReactNode;
 }
 
 export const TranslatePopover: React.FC<TranslatePopoverProps> = ({
   sourceText,
   onClose,
+  renderMarkdown,
 }) => {
   const [config, setConfig] = useState<TranslateServiceConfig>(() => loadTranslateConfig());
   const [showSettings, setShowSettings] = useState(false);
@@ -481,8 +483,12 @@ export const TranslatePopover: React.FC<TranslatePopoverProps> = ({
                     )}
                   </div>
                 </div>
+              ) : renderMarkdown ? (
+                <div className="font-doc-body text-[var(--fei-text-primary)] break-words select-text">
+                  {renderMarkdown(translation)}
+                </div>
               ) : (
-                <div className="text-[15px] leading-[1.7] text-[var(--fei-text-primary)] whitespace-pre-wrap break-words select-text">
+                <div className="font-doc-body text-[var(--fei-text-primary)] whitespace-pre-wrap break-words select-text">
                   {translation}
                 </div>
               )}

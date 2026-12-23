@@ -4900,6 +4900,11 @@ export const MinimalDocView = forwardRef<MinimalDocViewHandle, MinimalDocViewPro
           <TranslatePopover
             sourceText={translateText}
             onClose={() => setTranslateText(null)}
+            renderMarkdown={(md) => {
+              const normalized = md.replace(/^[ \t]*•[ \t]+/gm, '- ');
+              const { blocks } = parseDocumentBlocks(normalized);
+              return blocks.map((block, idx) => renderBlock(block, idx, idx === 0, false));
+            }}
           />
         )}
 
