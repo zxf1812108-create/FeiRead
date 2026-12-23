@@ -868,6 +868,8 @@ export const MinimalDocView = forwardRef<MinimalDocViewHandle, MinimalDocViewPro
     const topClipPxRef = useRef(0);
     const bottomClipPxRef = useRef(0);
     const clipRafRef = useRef<number | null>(null);
+    const endPageSpacerRef = useRef<HTMLDivElement>(null);
+    const endPageSpacerHeightRef = useRef(0);
     const [contentWidth, setContentWidth] = useState<number>(() =>
       typeof window !== 'undefined' ? Math.min(680, Math.max(280, window.innerWidth - 40)) : 360
     );
@@ -1635,7 +1637,23 @@ export const MinimalDocView = forwardRef<MinimalDocViewHandle, MinimalDocViewPro
       bottomClipPxRef.current = 0;
       setTopClipPx(0);
       setBottomClipPx(0);
+      setEndPageSpacerHeightSync(0);
     }, [doc.id]);
+
+    const setEndPageSpacerHeightSync = (px: number) => {
+      const clamped = Math.max(0, Math.round(px));
+      if (endPageSpacerHeightRef.current === clamped) return;
+      endPageSpacerHeightRef.current = clamped;
+      if (endPageSpacerRef.current) {
+        endPageSpacerRef.current.style.height = `${clamped}px`;
+      }
+    };
+
+    const getNaturalMaxScroll = (el: HTMLElement): number => {
+      const currentSpacer = endPageSpacerHeightRef.current;
+      const naturalScrollHeight = Math.max(el.clientHeight, el.scrollHeight - currentSpacer);
+      return Math.max(0, naturalScrollHeight - el.clientHeight);
+    };
 
     // Measure whether rendered document overflows the reading viewport
     const measureReadOverflow = () => {
@@ -1661,6 +1679,13 @@ export const MinimalDocView = forwardRef<MinimalDocViewHandle, MinimalDocViewPro
         setTopClipPx((prev) => (prev === 0 ? prev : 0));
         setBottomClipPx((prev) => (prev === 0 ? prev : 0));
         return;
+      }
+      if (endPageSpacerHeightRef.current > 0) {
+        const naturalMax = getNaturalMaxScroll(el);
+        const neededSpacer = Math.max(0, Math.ceil(el.scrollTop - naturalMax));
+        if (neededSpacer < endPageSpacerHeightRef.current) {
+          setEndPageSpacerHeightSync(neededSpacer);
+        }
       }
       const viewTop = el.scrollTop;
       const viewHeight = el.clientHeight;
@@ -1902,18 +1927,20 @@ export const MinimalDocView = forwardRef<MinimalDocViewHandle, MinimalDocViewPro
         }
       }
 
-      const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight);
+      const naturalMax = getNaturalMaxScroll(el);
       let targetTop = 0;
       if (charOffset > 0) {
         const matchedTop = findScrollTopForCharOffset(el, articleEl, contentRef.current, charOffset);
         if (matchedTop !== null) {
-          targetTop = Math.min(maxScroll, Math.max(0, Math.floor(matchedTop) - 4));
+          targetTop = Math.max(0, Math.floor(matchedTop) - 4);
         } else {
           const ratio = charOffset / Math.max(1, contentRef.current.length);
-          targetTop = Math.round(ratio * maxScroll);
+          targetTop = Math.round(ratio * naturalMax);
         }
       }
 
+      const neededSpacer = Math.max(0, Math.ceil(targetTop - naturalMax));
+      setEndPageSpacerHeightSync(neededSpacer);
       lastProgrammaticScrollAtRef.current = performance.now();
       el.scrollTop = targetTop;
       lastProgrammaticScrollTopRef.current = el.scrollTop;
@@ -2505,6 +2532,13 @@ export const MinimalDocView = forwardRef<MinimalDocViewHandle, MinimalDocViewPro
       if (!el) return;
       if (isRestoringViewport()) {
         return;
+      }
+      if (endPageSpacerHeightRef.current > 0) {
+        const naturalMax = getNaturalMaxScroll(el);
+        const neededSpacer = Math.max(0, Math.ceil(el.scrollTop - naturalMax));
+        if (neededSpacer < endPageSpacerHeightRef.current) {
+          setEndPageSpacerHeightSync(neededSpacer);
+        }
       }
       if (isVirtualized) {
         syncMountedWindowToScroll(el.scrollTop, el.clientHeight);
@@ -4216,10 +4250,13 @@ export const MinimalDocView = forwardRef<MinimalDocViewHandle, MinimalDocViewPro
         targetScrollTop = Math.max(0, currentTop - viewHeight);
       }
 
+      const naturalMax = getNaturalMaxScroll(el);
+      const neededSpacer = Math.max(0, Math.ceil(targetScrollTop - naturalMax));
       clearTypographyLock();
       lastProgrammaticScrollAtRef.current = performance.now();
       el.scrollTop = targetScrollTop;
       lastProgrammaticScrollTopRef.current = el.scrollTop;
+      setEndPageSpacerHeightSync(neededSpacer);
       if (isVirtualized) {
         syncMountedWindowToScroll(el.scrollTop, viewHeight);
       }
@@ -4235,14 +4272,13 @@ export const MinimalDocView = forwardRef<MinimalDocViewHandle, MinimalDocViewPro
       if (!el || !articleEl) return;
 
       const viewHeight = el.clientHeight;
+      if (viewHeight <= 0) return;
+
       const containerRect = el.getBoundingClientRect();
       const articleRect = articleEl.getBoundingClientRect();
-      const articleBottom = articleRect.bottom + (el.scrollTop - containerRect.top);
-      const effectiveMax = Math.max(0, articleBottom - viewHeight);
-      const scrollMax = Math.max(0, el.scrollHeight - viewHeight);
-      const maxScroll = Math.min(scrollMax, Math.ceil(effectiveMax + 12));
       const currentTop = el.scrollTop;
-      if (currentTop >= maxScroll - 1 || viewHeight <= 0) return;
+      const articleBottom = articleRect.bottom + (currentTop - containerRect.top);
+      const naturalMax = getNaturalMaxScroll(el);
 
       const prevPageStartOffset = captureCurrentCharOffset();
       const effectiveBottom = currentTop + viewHeight - bottomClipPxRef.current;
@@ -4260,18 +4296,29 @@ export const MinimalDocView = forwardRef<MinimalDocViewHandle, MinimalDocViewPro
       let targetScrollTop: number;
 
       if (firstIncompleteIdx === -1) {
-        targetScrollTop = Math.min(maxScroll, currentTop + viewHeight);
+        // Once the band covers the end of the article and every line is fully visible, stop here
+        // instead of partially scrolling into trailing padding / blank space.
+        if (effectiveBottom + scanSpan >= articleBottom - 4) {
+          return;
+        }
+        const fallbackMax = Math.max(naturalMax, Math.ceil(articleBottom - 40));
+        targetScrollTop = Math.min(fallbackMax, currentTop + viewHeight);
       } else {
         const firstIncomplete = lines[firstIncompleteIdx];
         const prevComplete = firstIncompleteIdx > 0 ? lines[firstIncompleteIdx - 1] : null;
         const minSafeTop = prevComplete ? Math.ceil(prevComplete.bottom) : 0;
         const desiredTop = Math.floor(firstIncomplete.top) - 4;
-        targetScrollTop = Math.min(maxScroll, Math.max(minSafeTop, desiredTop));
+        // Do NOT clamp to articleBottom - viewHeight: expand the trailing spacer instead so the
+        // last page always flips a full page with zero repeated lines from the previous page.
+        targetScrollTop = Math.max(minSafeTop, desiredTop);
       }
 
-      if (targetScrollTop <= currentTop) {
-        targetScrollTop = Math.min(maxScroll, currentTop + viewHeight);
+      if (targetScrollTop <= currentTop + 0.5) {
+        return;
       }
+
+      const neededSpacer = Math.max(0, Math.ceil(targetScrollTop - naturalMax));
+      setEndPageSpacerHeightSync(neededSpacer);
 
       clearTypographyLock();
       lastProgrammaticScrollAtRef.current = performance.now();
@@ -4817,6 +4864,12 @@ export const MinimalDocView = forwardRef<MinimalDocViewHandle, MinimalDocViewPro
                   )
                 )}
               </article>
+              <div
+                ref={endPageSpacerRef}
+                aria-hidden="true"
+                className="shrink-0"
+                style={{ height: '0px' }}
+              />
             </div>
           </div>
 
