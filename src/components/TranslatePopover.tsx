@@ -64,6 +64,8 @@ export const TranslatePopover: React.FC<TranslatePopoverProps> = ({
   const [error, setError] = useState('');
   const [needsConfig, setNeedsConfig] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [promptCopied, setPromptCopied] = useState(false);
+  const [confirmClearPrompt, setConfirmClearPrompt] = useState(false);
 
   const [hasOwnToken, setHasOwnToken] = useState(false);
   const [hasAsrToken, setHasAsrToken] = useState(false);
@@ -76,6 +78,7 @@ export const TranslatePopover: React.FC<TranslatePopoverProps> = ({
   const abortRef = useRef<AbortController | null>(null);
   const cardRef = useRef<HTMLDivElement>(null);
   const bodyScrollRef = useRef<HTMLDivElement>(null);
+  const promptTextareaRef = useRef<HTMLTextAreaElement>(null);
   const pointerDownPosRef = useRef<{ x: number; y: number } | null>(null);
 
   const asrPreset = loadAsrConfig().preset;
@@ -192,6 +195,7 @@ export const TranslatePopover: React.FC<TranslatePopoverProps> = ({
     };
     saveTranslateConfig(nextCfg);
     setConfig(nextCfg);
+    setConfirmClearPrompt(false);
     setShowSettings(false);
     void runTranslate(nextCfg);
   };
@@ -211,6 +215,41 @@ export const TranslatePopover: React.FC<TranslatePopoverProps> = ({
     } catch {
       // ignore clipboard errors
     }
+  };
+
+  const handleCopyPrompt = async () => {
+    if (!config.prompt) return;
+    let ok = false;
+    try {
+      await navigator.clipboard.writeText(config.prompt);
+      ok = true;
+    } catch {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = config.prompt;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        ok = document.execCommand('copy');
+        document.body.removeChild(ta);
+      } catch {
+        ok = false;
+      }
+    }
+    if (ok) {
+      setPromptCopied(true);
+      window.setTimeout(() => setPromptCopied(false), 1600);
+    }
+  };
+
+  const handleConfirmClearPrompt = () => {
+    setConfig((prev) => ({ ...prev, prompt: '' }));
+    setConfirmClearPrompt(false);
+    window.requestAnimationFrame(() => {
+      promptTextareaRef.current?.focus();
+    });
   };
 
   const handleBodyPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -495,22 +534,65 @@ export const TranslatePopover: React.FC<TranslatePopoverProps> = ({
               </div>
 
               <div className="space-y-1">
-                <div className="flex items-center justify-between">
-                  <label className="text-[12px] text-[var(--fei-text-muted)]">翻译提示词</label>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setConfig((prev) => ({ ...prev, prompt: DEFAULT_TRANSLATE_PROMPT }))
-                    }
-                    className="text-[11.5px] text-[var(--fei-text-muted)] hover:text-[var(--fei-text-primary)] cursor-pointer"
-                  >
-                    恢复默认
-                  </button>
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-[12px] text-[var(--fei-text-muted)] shrink-0">翻译提示词</label>
+                  {confirmClearPrompt ? (
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="text-[11.5px] text-[var(--fei-text-muted)]">确认清空？</span>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmClearPrompt(false)}
+                        className="text-[11.5px] text-[var(--fei-text-muted)] hover:text-[var(--fei-text-primary)] cursor-pointer"
+                      >
+                        取消
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleConfirmClearPrompt}
+                        className="text-[11.5px] font-medium text-[var(--fei-text-primary)] underline underline-offset-2 hover:opacity-80 cursor-pointer"
+                      >
+                        确认清空
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="flex items-center gap-2.5 shrink-0">
+                      <button
+                        type="button"
+                        disabled={!config.prompt}
+                        onClick={() => void handleCopyPrompt()}
+                        className="text-[11.5px] text-[var(--fei-text-muted)] hover:text-[var(--fei-text-primary)] disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                      >
+                        {promptCopied ? '已复制' : '复制'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!config.prompt}
+                        onClick={() => setConfirmClearPrompt(true)}
+                        className="text-[11.5px] text-[var(--fei-text-muted)] hover:text-[var(--fei-text-primary)] disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                      >
+                        清空
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setConfirmClearPrompt(false);
+                          setConfig((prev) => ({ ...prev, prompt: DEFAULT_TRANSLATE_PROMPT }));
+                        }}
+                        className="text-[11.5px] text-[var(--fei-text-muted)] hover:text-[var(--fei-text-primary)] cursor-pointer"
+                      >
+                        恢复默认
+                      </button>
+                    </div>
+                  )}
                 </div>
                 <textarea
+                  ref={promptTextareaRef}
                   rows={2}
                   value={config.prompt}
-                  onChange={(e) => setConfig((prev) => ({ ...prev, prompt: e.target.value }))}
+                  onChange={(e) => {
+                    if (confirmClearPrompt) setConfirmClearPrompt(false);
+                    setConfig((prev) => ({ ...prev, prompt: e.target.value }));
+                  }}
                   className="w-full p-2.5 rounded-lg bg-[var(--fei-bg)] border border-[var(--fei-border)] text-[12.5px] leading-relaxed text-[var(--fei-text-primary)] resize-none focus:outline-none focus:border-[var(--fei-text-primary)]"
                 />
               </div>
@@ -518,7 +600,10 @@ export const TranslatePopover: React.FC<TranslatePopoverProps> = ({
               <div className="flex items-center justify-end gap-2 pt-1">
                 <button
                   type="button"
-                  onClick={() => setShowSettings(false)}
+                  onClick={() => {
+                    setConfirmClearPrompt(false);
+                    setShowSettings(false);
+                  }}
                   className="h-8 px-3 rounded-lg text-[12.5px] text-[var(--fei-text-muted)] hover:bg-[var(--fei-bg-hover)] cursor-pointer"
                 >
                   取消
@@ -534,9 +619,9 @@ export const TranslatePopover: React.FC<TranslatePopoverProps> = ({
             </div>
           ) : (
             <>
-              {/* Compact source snippet */}
+              {/* Full quoted source text */}
               <div
-                className={`text-[12.5px] leading-snug text-[var(--fei-text-muted)] line-clamp-2 border-l-2 border-[var(--fei-border)] pl-2.5 ${sourcePureLatin ? 'font-latin-punct' : ''}`}
+                className={`text-[12.5px] leading-snug text-[var(--fei-text-muted)] whitespace-pre-wrap break-words border-l-2 border-[var(--fei-border)] pl-2.5 ${sourcePureLatin ? 'font-latin-punct' : ''}`}
               >
                 {sourcePureLatin ? trimmedSource : renderQuoteTypographyText(trimmedSource)}
               </div>
