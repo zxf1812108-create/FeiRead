@@ -694,6 +694,24 @@ export const TranslatePopover: React.FC<TranslatePopoverProps> = ({
                 {detectError && (
                   <div className="text-[11.5px] text-[var(--fei-text-muted)]">{detectError}</div>
                 )}
+                {detectedModels.length === 0 && config.preset === 'gemini' && (
+                  <div className="flex flex-wrap gap-1 pt-0.5">
+                    {['gemini-2.5-flash', 'gemini-2.5-flash-lite'].map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => setConfig((prev) => ({ ...prev, model: m }))}
+                        className={`px-2 py-0.5 rounded-md text-[11px] border transition-colors cursor-pointer ${
+                          config.model === m
+                            ? 'bg-[var(--fei-bg-selected)] border-[var(--fei-text-primary)] text-[var(--fei-text-primary)]'
+                            : 'border-[var(--fei-border)] text-[var(--fei-text-muted)] hover:text-[var(--fei-text-primary)] hover:bg-[var(--fei-bg-hover)]'
+                        }`}
+                      >
+                        {m}
+                      </button>
+                    ))}
+                  </div>
+                )}
                 {detectedModels.length > 0 && (
                   <div className="flex flex-wrap gap-1 pt-0.5">
                     {detectedModels.map((m) => (

@@ -250,6 +250,9 @@ app.post('/api/translate/proxy', async (req, res) => {
       headers.Authorization = `Bearer ${payload.token.trim()}`;
     }
 
+    const isGeminiEndpoint = /^https:\/\/generativelanguage\.googleapis\.com\/v1beta\/openai/i.test(
+      endpoint
+    );
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 30_000);
     const upstream = await fetch(endpoint, {
@@ -258,7 +261,7 @@ app.post('/api/translate/proxy', async (req, res) => {
       body: JSON.stringify({
         model,
         temperature: 0.2,
-        max_tokens: 1500,
+        max_tokens: isGeminiEndpoint ? 4096 : 1500,
         messages: [
           { role: 'system', content: prompt },
           { role: 'user', content: text },
@@ -352,13 +355,19 @@ app.post('/api/translate/models', async (req, res) => {
       res.status(200).json({ ok: false, models: [], error: `查询模型失败（HTTP ${upstream.status}）` });
       return;
     }
+    const isGeminiEndpoint = /^https:\/\/generativelanguage\.googleapis\.com\/v1beta\/openai/i.test(
+      endpoint
+    );
     let models: string[] = [];
     try {
       const parsed = JSON.parse(rawText) as { data?: Array<{ id?: string; active?: boolean }> };
       if (Array.isArray(parsed.data)) {
         models = parsed.data
           .filter((m) => m && typeof m.id === 'string' && m.active !== false)
-          .map((m) => String(m.id).trim())
+          .map((m) => {
+            const id = String(m.id).trim();
+            return isGeminiEndpoint ? id.replace(/^models\//i, '') : id;
+          })
           .filter(Boolean);
       }
     } catch {

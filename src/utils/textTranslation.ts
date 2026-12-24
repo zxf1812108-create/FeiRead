@@ -6,6 +6,7 @@ export type TranslatePresetId =
   | 'reuse-asr'
   | 'siliconflow'
   | 'groq'
+  | 'gemini'
   | 'zhipu'
   | 'deepseek'
   | 'custom';
@@ -63,6 +64,14 @@ export const TRANSLATE_PRESETS: Record<TranslatePresetId, TranslatePresetDefinit
     model: 'llama-3.1-8b-instant',
     hint: '响应极快，免费额度充裕（国内网络需代理）',
   },
+  gemini: {
+    id: 'gemini',
+    label: 'Gemini',
+    shortLabel: 'Gemini',
+    endpoint: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
+    model: 'gemini-2.5-flash',
+    hint: '可用 AI Pro 每月 $10 API 赠金，可选 Flash / Flash-Lite（国内网络需代理）',
+  },
   zhipu: {
     id: 'zhipu',
     label: '智谱 GLM',
@@ -95,6 +104,7 @@ export const TRANSLATE_PRESET_ORDER: TranslatePresetId[] = [
   'groq',
   'zhipu',
   'deepseek',
+  'gemini',
   'custom',
 ];
 
@@ -303,11 +313,25 @@ function isModelUnavailableError(msg: string): boolean {
   );
 }
 
+function isGeminiOpenAiEndpoint(endpoint: string): boolean {
+  return /^https:\/\/generativelanguage\.googleapis\.com\/v1beta\/openai/i.test(
+    (endpoint || '').trim()
+  );
+}
+
+function normalizeListedModelId(id: string, endpoint: string): string {
+  const clean = id.trim();
+  if (isGeminiOpenAiEndpoint(endpoint)) {
+    return clean.replace(/^models\//i, '');
+  }
+  return clean;
+}
+
 function isLikelyTextChatModel(id: string): boolean {
   const lower = id.toLowerCase();
   if (!lower) return false;
   if (
-    /whisper|transcri|tts|audio|speech|orpheus|guard|safety|safeguard|embed|rerank|vision|image|flux|stable|sdxl|moderation|compound/.test(
+    /whisper|transcri|tts|audio|speech|orpheus|guard|safety|safeguard|embed|rerank|vision|image|imagen|veo|lyria|aqa|robotics|flux|stable|sdxl|moderation|compound/.test(
       lower
     )
   ) {
@@ -324,6 +348,9 @@ function pickBestChatModel(models: string[], failedModel: string): string | null
   if (candidates.length === 0) return null;
 
   const preferredPatterns: RegExp[] = [
+    /^gemini-2\.5-flash$/i,
+    /^gemini-2\.5-flash-lite$/i,
+    /gemini-.*flash/i,
     /^llama-3\.1-8b-instant$/i,
     /^llama-3\.3-70b-versatile$/i,
     /^openai\/gpt-oss-20b$/i,
@@ -380,7 +407,9 @@ export async function listAvailableTranslateModels(
       if (!data.ok) {
         return { ok: false, models: [], error: data.error || '查询模型列表失败' };
       }
-      rawModels = Array.isArray(data.models) ? data.models : [];
+      rawModels = Array.isArray(data.models)
+        ? data.models.map((m) => normalizeListedModelId(String(m), target.endpoint)).filter(Boolean)
+        : [];
     } else {
       const headers: Record<string, string> = {};
       if (target.token) {
@@ -394,7 +423,7 @@ export async function listAvailableTranslateModels(
       if (Array.isArray(data.data)) {
         rawModels = data.data
           .filter((m) => m && typeof m.id === 'string' && m.active !== false)
-          .map((m) => String(m.id).trim())
+          .map((m) => normalizeListedModelId(String(m.id), target.endpoint))
           .filter(Boolean);
       }
     }
@@ -530,7 +559,8 @@ export async function translateSelectedText(options: {
         body: JSON.stringify({
           model: modelId,
           temperature: 0.2,
-          max_tokens: 1500,
+          // Leave headroom for Gemini 2.5 Flash thinking tokens so output is not truncated
+          max_tokens: isGeminiOpenAiEndpoint(target.endpoint) ? 4096 : 1500,
           messages: [
             { role: 'system', content: target.prompt },
             { role: 'user', content: cappedText },
