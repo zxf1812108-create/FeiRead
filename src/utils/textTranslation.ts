@@ -99,7 +99,6 @@ export const TRANSLATE_PRESETS: Record<TranslatePresetId, TranslatePresetDefinit
 };
 
 export const TRANSLATE_PRESET_ORDER: TranslatePresetId[] = [
-  'reuse-asr',
   'siliconflow',
   'groq',
   'zhipu',
@@ -134,6 +133,13 @@ export function saveDefaultTranslatePrompt(prompt: string): string {
   return cleaned;
 }
 
+function resolveFallbackConcretePreset(): TranslatePresetId {
+  const asrPreset = loadAsrConfig().preset;
+  if (asrPreset === 'groq') return 'groq';
+  if (asrPreset === 'custom') return 'custom';
+  return 'siliconflow';
+}
+
 export function loadTranslateConfig(): TranslateServiceConfig {
   const defaultPrompt = loadDefaultTranslatePrompt();
   try {
@@ -141,9 +147,9 @@ export function loadTranslateConfig(): TranslateServiceConfig {
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<TranslateServiceConfig>;
       const preset: TranslatePresetId =
-        parsed.preset && parsed.preset in TRANSLATE_PRESETS
+        parsed.preset && parsed.preset !== 'reuse-asr' && parsed.preset in TRANSLATE_PRESETS
           ? (parsed.preset as TranslatePresetId)
-          : 'reuse-asr';
+          : resolveFallbackConcretePreset();
       const def = TRANSLATE_PRESETS[preset];
       return {
         preset,
@@ -164,10 +170,12 @@ export function loadTranslateConfig(): TranslateServiceConfig {
   } catch {
     // ignore storage errors
   }
+  const fallbackPreset = resolveFallbackConcretePreset();
+  const fallbackDef = TRANSLATE_PRESETS[fallbackPreset];
   return {
-    preset: 'reuse-asr',
-    endpoint: '',
-    model: '',
+    preset: fallbackPreset,
+    endpoint: fallbackDef.endpoint,
+    model: fallbackDef.model,
     prompt: defaultPrompt,
   };
 }
