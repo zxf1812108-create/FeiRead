@@ -10,6 +10,11 @@ import {
   SyncedTreeState,
   WebDavConfig,
 } from '../types';
+import {
+  computeOrderedInsertOrder,
+  getFrontOrderStart,
+  parseDropboxDocDateMs,
+} from './docOrdering';
 import { mergeSyncedFetchSubscriptions } from './fetchSubscriptionSync';
 import {
   decodeManifestPayload,
@@ -3268,13 +3273,12 @@ export async function runAutoMetadataProgressSync(
     const ingestDropboxBatch = async (
       candidates: RemoteInboxFile[],
       resolveTargetFolderId: () => string,
-      fallbackTitle: string
+      fallbackTitle: string,
+      sortByDate = false
     ) => {
       if (candidates.length === 0) return;
       const targetFolderId = resolveTargetFolderId();
-      let maxFolderOrder = Array.from(mergedDocsMap.values())
-        .filter((d) => !d.deleted && d.folderId === targetFolderId)
-        .reduce((m, d) => Math.max(m, d.order), -1);
+      const undatedIngested: ArticleDoc[] = [];
 
       for (let i = 0; i < candidates.length; i++) {
         const file = candidates[i];
@@ -3371,12 +3375,36 @@ export async function runAutoMetadataProgressSync(
         }
 
         const docTs = Date.now() + i;
-        maxFolderOrder += 1;
+        const parsedDateMs = sortByDate ? parseDropboxDocDateMs(dupRes.title) : undefined;
+        let docOrder = 0;
+        if (parsedDateMs !== undefined) {
+          const docTitleMap = new Map<string, string>();
+          for (const existingDoc of mergedDocsMap.values()) {
+            docTitleMap.set(existingDoc.id, existingDoc.title);
+          }
+          const ordered = computeOrderedInsertOrder(
+            Array.from(mergedDocsMap.values()),
+            targetFolderId,
+            parsedDateMs,
+            (docId) => parseDropboxDocDateMs(docTitleMap.get(docId) || '')
+          );
+          docOrder = ordered.order;
+          for (const upd of ordered.siblingOrderUpdates) {
+            const sib = mergedDocsMap.get(upd.id);
+            if (!sib) continue;
+            const updatedSib: ArticleDoc = { ...sib, order: upd.order, updatedAt: docTs };
+            mergedDocsMap.set(upd.id, updatedSib);
+            nextRemoteDocs[upd.id] = toManifestDocEntry(
+              updatedSib,
+              Boolean(updatedSib.cloudBodySynced)
+            );
+          }
+        }
         const ingestedDoc: ArticleDoc = {
           id: `doc_${docTs}_${Math.random().toString(36).slice(2, 6)}`,
           title: dupRes.title,
           folderId: targetFolderId,
-          order: maxFolderOrder,
+          order: docOrder,
           content: processedText,
           contentHash: dupRes.contentHash,
           excerpt: extractExcerpt(processedText),
@@ -3408,10 +3436,14 @@ export async function runAutoMetadataProgressSync(
         }
 
         mergedDocsMap.set(ingestedDoc.id, ingestedDoc);
-        nextRemoteDocs[ingestedDoc.id] = toManifestDocEntry(
-          ingestedDoc,
-          Boolean(ingestedDoc.cloudBodySynced)
-        );
+        if (parsedDateMs !== undefined) {
+          nextRemoteDocs[ingestedDoc.id] = toManifestDocEntry(
+            ingestedDoc,
+            Boolean(ingestedDoc.cloudBodySynced)
+          );
+        } else {
+          undatedIngested.push(ingestedDoc);
+        }
         ingestedFolderIdSet.add(targetFolderId);
         inboxFilesToDelete.push({
           baseUrl: file.baseUrl,
@@ -3421,10 +3453,28 @@ export async function runAutoMetadataProgressSync(
         needManifestPush = true;
         didPull = true;
       }
+
+      if (undatedIngested.length > 0) {
+        const undatedIdSet = new Set(undatedIngested.map((d) => d.id));
+        const startOrder = getFrontOrderStart(
+          Array.from(mergedDocsMap.values()),
+          targetFolderId,
+          undatedIngested.length,
+          undatedIdSet
+        );
+        undatedIngested.forEach((doc, idx) => {
+          const orderedDoc: ArticleDoc = { ...doc, order: startOrder + idx };
+          mergedDocsMap.set(orderedDoc.id, orderedDoc);
+          nextRemoteDocs[orderedDoc.id] = toManifestDocEntry(
+            orderedDoc,
+            Boolean(orderedDoc.cloudBodySynced)
+          );
+        });
+      }
     };
 
-    await ingestDropboxBatch(inboxCandidates, () => INBOX_FOLDER_ID, '投递短文');
-    await ingestDropboxBatch(dailyCandidates, ensureDailyFolderId, 'The Daily');
+    await ingestDropboxBatch(inboxCandidates, () => INBOX_FOLDER_ID, '投递短文', false);
+    await ingestDropboxBatch(dailyCandidates, ensureDailyFolderId, 'The Daily', true);
   }
 
   // Purge 30-day expired trash cleanly

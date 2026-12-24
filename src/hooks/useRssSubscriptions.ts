@@ -63,6 +63,8 @@ interface UseRssSubscriptionsOptions {
     content: string;
     folderId: string;
     fixedId?: string;
+    pubDateMs?: number;
+    getSiblingPubDateMs?: (docId: string) => number | undefined;
   }) => Promise<string | null>;
   onTrashDocs: (docIds: string[]) => void;
   onCleanupUnsubscribedFolder?: (
@@ -647,6 +649,8 @@ export function useRssSubscriptions({
               content: extracted.content,
               folderId: folderNode.id,
               fixedId: fixedDocId,
+              pubDateMs: extracted.pubDateMs > 0 ? extracted.pubDateMs : undefined,
+              getSiblingPubDateMs: (id) => managedRef.current[id]?.pubDateMs,
             });
             if (!docId) continue;
             if (signal.aborted || !settingsRef.current.subscribedIds.includes(feedId)) {

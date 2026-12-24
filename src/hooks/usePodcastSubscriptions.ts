@@ -89,6 +89,8 @@ interface UsePodcastSubscriptionsOptions {
     content: string;
     folderId: string;
     fixedId?: string;
+    pubDateMs?: number;
+    getSiblingPubDateMs?: (docId: string) => number | undefined;
   }) => Promise<string | null>;
   onTrashDocs: (docIds: string[]) => void;
   onCleanupUnsubscribedFolder?: (
@@ -909,6 +911,8 @@ export function usePodcastSubscriptions({
               content: extracted.content,
               folderId: folderNode.id,
               fixedId: fixedDocId,
+              pubDateMs: hasValidEpPub ? parsedEpPubMs : undefined,
+              getSiblingPubDateMs: (id) => managedRef.current[id]?.pubDateMs,
             });
             if (!docId) continue;
             if (signal.aborted || !settingsRef.current.subscribedIds.includes(podcastId)) {

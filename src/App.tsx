@@ -83,6 +83,7 @@ import {
   SyncedTreeState,
   WebDavConfig,
 } from './types';
+import { computeOrderedInsertOrder, getFrontOrderStart } from './utils/docOrdering';
 import { extractSyncedFetchSubscriptions } from './utils/fetchSubscriptionSync';
 import {
   insertFolderAtCategoryEnd,
@@ -1117,8 +1118,7 @@ export default function App() {
         setDocs((prev) => {
           if (prev.some((d) => d.id === action.id)) return prev;
           const targetFolderId = action.folderId ?? null;
-          const siblings = prev.filter((d) => !d.deleted && d.folderId === targetFolderId);
-          const maxOrder = siblings.reduce((m, d) => Math.max(m, d.order), -1);
+          const nextOrder = getFrontOrderStart(prev, targetFolderId, 1);
           const uniqueTitle = makeUniqueDocTitleInFolder(
             prev,
             targetFolderId,
@@ -1130,7 +1130,7 @@ export default function App() {
               id: action.id || `doc_${now}`,
               title: uniqueTitle,
               folderId: targetFolderId,
-              order: maxOrder + 1,
+              order: nextOrder,
               content,
               contentHash: hash,
               excerpt: extractExcerpt(content),
@@ -1256,7 +1256,7 @@ export default function App() {
             id: `doc_${now + i}_${Math.random().toString(36).slice(2, 6)}`,
             title: dupRes.title,
             folderId: item.folderId ?? null,
-            order: now + i,
+            order: 0,
             content,
             contentHash: dupRes.contentHash,
             excerpt: extractExcerpt(content),
@@ -1283,7 +1283,28 @@ export default function App() {
               existingIds.add(d.id);
               return true;
             });
-            return uniqueNew.length > 0 ? [...base, ...uniqueNew] : base;
+            if (uniqueNew.length === 0) return base;
+            const grouped = new Map<string | null, ArticleDoc[]>();
+            for (const doc of uniqueNew) {
+              const key = doc.folderId ?? null;
+              const list = grouped.get(key);
+              if (list) list.push(doc);
+              else grouped.set(key, [doc]);
+            }
+            const assignedOrders = new Map<string, number>();
+            for (const [folderKey, group] of grouped.entries()) {
+              const startOrder = getFrontOrderStart(base, folderKey, group.length);
+              group.forEach((doc, idx) => {
+                assignedOrders.set(doc.id, startOrder + idx);
+              });
+            }
+            return [
+              ...base,
+              ...uniqueNew.map((doc) => ({
+                ...doc,
+                order: assignedOrders.get(doc.id) ?? doc.order,
+              })),
+            ];
           });
           markAutoCatalogDirty();
         }
@@ -1635,22 +1656,24 @@ export default function App() {
       target.title,
       target.id
     );
-    setDocs((prev) =>
-      prev.map((d) => {
+    setDocs((prev) => {
+      const restoredOrder = getFrontOrderStart(prev, restoredFolderId, 1, new Set([docId]));
+      return prev.map((d) => {
         if (d.id !== docId) return d;
         const finalTitle = makeUniqueDocTitleInFolder(prev, restoredFolderId, d.title, d.id);
         return {
           ...d,
           title: finalTitle,
           folderId: restoredFolderId,
+          order: restoredOrder,
           deleted: false,
           deletedAt: undefined,
           deletedByFolderId: undefined,
           updatedAt: now,
           syncStatus: 'dirty',
         };
-      })
-    );
+      });
+    });
     if (restoredTitle !== target.title) {
       showToast('已重命名恢复');
     }
@@ -1798,6 +1821,21 @@ export default function App() {
       const movingDoc = prev.find((d) => d.id === docId);
       if (!movingDoc) return prev;
 
+      if (targetDocId === null && position === 'before') {
+        const frontOrder = getFrontOrderStart(prev, targetFolderId, 1, new Set([docId]));
+        return prev.map((d) =>
+          d.id === docId
+            ? {
+                ...d,
+                folderId: targetFolderId,
+                order: frontOrder,
+                updatedAt: now,
+                syncStatus: 'dirty',
+              }
+            : d
+        );
+      }
+
       const targetSiblings = prev
         .filter((d) => !d.deleted && d.folderId === targetFolderId && d.id !== docId)
         .sort((a, b) => a.order - b.order || b.updatedAt - a.updatedAt);
@@ -1808,8 +1846,6 @@ export default function App() {
         if (targetIdx >= 0) {
           insertIdx = position === 'before' ? targetIdx : targetIdx + 1;
         }
-      } else if (targetDocId === null && position === 'before') {
-        insertIdx = 0;
       }
 
       const nextSiblings = [...targetSiblings];
@@ -1904,6 +1940,23 @@ export default function App() {
         .filter((d): d is ArticleDoc => Boolean(d));
       if (liveMoving.length === 0) return prev;
 
+      if (targetDocId === null && position === 'before') {
+        const frontStart = getFrontOrderStart(prev, targetFolderId, liveMoving.length, movingIdSet);
+        const frontOrderMap = new Map(liveMoving.map((doc, idx) => [doc.id, frontStart + idx]));
+        return prev.map((d) => {
+          if (frontOrderMap.has(d.id) && !d.deleted) {
+            return {
+              ...d,
+              folderId: targetFolderId,
+              order: frontOrderMap.get(d.id)!,
+              updatedAt: now,
+              syncStatus: 'dirty',
+            };
+          }
+          return d;
+        });
+      }
+
       const targetSiblings = prev
         .filter(
           (d) =>
@@ -1919,8 +1972,6 @@ export default function App() {
         if (targetIdx >= 0) {
           insertIdx = position === 'before' ? targetIdx : targetIdx + 1;
         }
-      } else if (targetDocId === null && position === 'before') {
-        insertIdx = 0;
       }
 
       const nextSiblings = [...targetSiblings];
@@ -2216,15 +2267,14 @@ export default function App() {
       requestedFolderId === INBOX_FOLDER_ID ? (activeFolders[0]?.id ?? null) : requestedFolderId;
     const now = Date.now();
     const hash = await sha256Hex('');
-    const siblings = docsRef.current.filter((d) => !d.deleted && d.folderId === folderId);
-    const maxOrder = siblings.reduce((m, d) => Math.max(m, d.order), -1);
+    const nextOrder = getFrontOrderStart(docsRef.current, folderId, 1);
     const uniqueTitle = makeUniqueDocTitleInFolder(docsRef.current, folderId, '无标题文档');
 
     const newDoc: ArticleDoc = {
       id: `doc_${now}_${Math.random().toString(36).slice(2, 6)}`,
       title: uniqueTitle,
       folderId,
-      order: maxOrder + 1,
+      order: nextOrder,
       content: '',
       contentHash: hash,
       excerpt: '',
@@ -3236,8 +3286,11 @@ export default function App() {
     activeDocId: mainView === 'doc' ? selectedDocId : null,
     deferredCompletedDocIdsRef: pendingCompletedDocIdsRef,
     onEnsureFolder: ensureManagedSubscriptionFolder,
-    onImportPodcastDoc: async ({ title, content, folderId, fixedId }) => {
-      const ids = await handleImportDocs([{ title, content, folderId, format: 'txt', fixedId }]);
+    onImportPodcastDoc: async ({ title, content, folderId, fixedId, pubDateMs, getSiblingPubDateMs }) => {
+      const ids = await handleImportDocs(
+        [{ title, content, folderId, format: 'txt', fixedId, pubDateMs }],
+        getSiblingPubDateMs ? { getSiblingPubDateMs } : undefined
+      );
       return ids[0] ?? null;
     },
     onTrashDocs: trashManagedSubscriptionDocs,
@@ -3293,8 +3346,11 @@ export default function App() {
     deferredCompletedDocIdsRef: pendingCompletedDocIdsRef,
     startupReady: docBodiesHydrated,
     onEnsureFolder: ensureManagedSubscriptionFolder,
-    onImportRssDoc: async ({ title, content, folderId, fixedId }) => {
-      const ids = await handleImportDocs([{ title, content, folderId, format: 'txt', fixedId }]);
+    onImportRssDoc: async ({ title, content, folderId, fixedId, pubDateMs, getSiblingPubDateMs }) => {
+      const ids = await handleImportDocs(
+        [{ title, content, folderId, format: 'txt', fixedId, pubDateMs }],
+        getSiblingPubDateMs ? { getSiblingPubDateMs } : undefined
+      );
       return ids[0] ?? null;
     },
     onTrashDocs: trashManagedSubscriptionDocs,
@@ -3945,11 +4001,16 @@ export default function App() {
       format?: 'txt' | 'md';
       images?: ExtractedEbookImage[];
       fixedId?: string;
-    }>
+      pubDateMs?: number;
+    }>,
+    options?: {
+      getSiblingPubDateMs?: (docId: string) => number | undefined;
+    }
   ) => {
     const now = Date.now();
-    const maxOrder = docsRef.current.reduce((m, d) => Math.max(m, d.order), -1);
     const created: ArticleDoc[] = [];
+    const createdHasExplicitOrder = new Set<string>();
+    const pendingSiblingOrderUpdates = new Map<string, number>();
     const matchedExistingIds: string[] = [];
     let totalSavedImages = 0;
     let totalFailedImages = 0;
@@ -3966,7 +4027,11 @@ export default function App() {
         imageTarget = res.target;
       }
 
-      const existingPool = [...docsRef.current, ...created];
+      const existingPool = [...docsRef.current, ...created].map((d) =>
+        pendingSiblingOrderUpdates.has(d.id)
+          ? { ...d, order: pendingSiblingOrderUpdates.get(d.id)! }
+          : d
+      );
       if (item.fixedId) {
         const existingByFixedId = existingPool.find((d) => !d.deleted && d.id === item.fixedId);
         if (existingByFixedId) {
@@ -3990,14 +4055,35 @@ export default function App() {
 
       const canUseFixedId =
         Boolean(item.fixedId) && !existingPool.some((d) => d.id === item.fixedId);
+      const docId = canUseFixedId
+        ? (item.fixedId as string)
+        : `doc_${now + i}_${Math.random().toString(36).slice(2, 6)}`;
+
+      let initialOrder = 0;
+      if (
+        options?.getSiblingPubDateMs &&
+        typeof item.pubDateMs === 'number' &&
+        Number.isFinite(item.pubDateMs) &&
+        item.pubDateMs > 0
+      ) {
+        const ordered = computeOrderedInsertOrder(
+          existingPool,
+          item.folderId,
+          item.pubDateMs,
+          options.getSiblingPubDateMs
+        );
+        initialOrder = ordered.order;
+        createdHasExplicitOrder.add(docId);
+        for (const upd of ordered.siblingOrderUpdates) {
+          pendingSiblingOrderUpdates.set(upd.id, upd.order);
+        }
+      }
 
       created.push({
-        id: canUseFixedId
-          ? (item.fixedId as string)
-          : `doc_${now + i}_${Math.random().toString(36).slice(2, 6)}`,
+        id: docId,
         title: dupRes.title,
         folderId: item.folderId,
-        order: maxOrder + 1 + created.length,
+        order: initialOrder,
         content: item.content,
         contentHash: dupRes.contentHash,
         excerpt: extractExcerpt(item.content),
@@ -4017,14 +4103,56 @@ export default function App() {
 
     if (created.length > 0) {
       setDocs((prev) => {
-        const base = dedupeDocsById(prev);
+        let base = dedupeDocsById(prev);
+        if (pendingSiblingOrderUpdates.size > 0) {
+          base = base.map((d) =>
+            pendingSiblingOrderUpdates.has(d.id)
+              ? {
+                  ...d,
+                  order: pendingSiblingOrderUpdates.get(d.id)!,
+                  updatedAt: now,
+                  syncStatus: 'dirty',
+                }
+              : d
+          );
+        }
         const existingIds = new Set(base.map((d) => d.id));
         const uniqueNew = created.filter((d) => {
           if (existingIds.has(d.id)) return false;
           existingIds.add(d.id);
           return true;
         });
-        const next = uniqueNew.length > 0 ? [...base, ...uniqueNew] : base;
+        if (uniqueNew.length === 0) {
+          docsRef.current = base;
+          return base;
+        }
+        // Assign front orders per folder for items without explicit publish-date placement
+        const groupedUndated = new Map<string | null, ArticleDoc[]>();
+        for (const doc of uniqueNew) {
+          if (createdHasExplicitOrder.has(doc.id)) continue;
+          const key = doc.folderId ?? null;
+          const list = groupedUndated.get(key);
+          if (list) list.push(doc);
+          else groupedUndated.set(key, [doc]);
+        }
+        const assignedOrders = new Map<string, number>();
+        if (groupedUndated.size > 0) {
+          const placedExplicit = uniqueNew.filter((d) => createdHasExplicitOrder.has(d.id));
+          const poolForFront = placedExplicit.length > 0 ? [...base, ...placedExplicit] : base;
+          for (const [folderKey, group] of groupedUndated.entries()) {
+            const startOrder = getFrontOrderStart(poolForFront, folderKey, group.length);
+            group.forEach((doc, idx) => {
+              assignedOrders.set(doc.id, startOrder + idx);
+            });
+          }
+        }
+        const finalNew = uniqueNew.map((doc) => ({
+          ...doc,
+          order: assignedOrders.has(doc.id)
+            ? assignedOrders.get(doc.id)!
+            : pendingSiblingOrderUpdates.get(doc.id) ?? doc.order,
+        }));
+        const next = [...base, ...finalNew];
         docsRef.current = next;
         return next;
       });
