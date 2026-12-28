@@ -22,6 +22,7 @@ interface DocImageBlockProps {
   };
   onImageLoaded?: () => void;
   onPreview?: (payload: DocImagePreviewPayload) => void;
+  isPointMasked?: (clientY: number) => boolean;
 }
 
 const GENERIC_ALT_RE = /^(?:image|img|pic|picture|photo|figure|\d+(?:\.[a-z0-9]+)?)$/i;
@@ -35,6 +36,7 @@ export const DocImageBlock: React.FC<DocImageBlockProps> = ({
   offsetAttrs,
   onImageLoaded,
   onPreview,
+  isPointMasked,
 }) => {
   const [status, setStatus] = useState<'loading' | 'loaded' | 'missing'>('loading');
   const [resolvedUrl, setResolvedUrl] = useState<string | null>(null);
@@ -89,6 +91,7 @@ export const DocImageBlock: React.FC<DocImageBlockProps> = ({
             onImageLoaded?.();
           }}
           onClick={(e) => {
+            if (isPointMasked?.(e.clientY)) return;
             e.stopPropagation();
             onPreview?.({ url: resolvedUrl, alt, src });
           }}
@@ -100,7 +103,10 @@ export const DocImageBlock: React.FC<DocImageBlockProps> = ({
         </div>
       ) : (
         <div
-          onClick={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            if (isPointMasked?.(e.clientY)) return;
+            e.stopPropagation();
+          }}
           className="w-full max-w-[420px] px-3.5 py-3 rounded-lg border border-dashed border-[var(--fei-border-strong)] bg-[var(--fei-bg-subtle)] flex items-center justify-between gap-3 text-left"
         >
           <div className="flex items-start gap-2.5 min-w-0">
@@ -120,6 +126,7 @@ export const DocImageBlock: React.FC<DocImageBlockProps> = ({
           <button
             type="button"
             onClick={(e) => {
+              if (isPointMasked?.(e.clientY)) return;
               e.stopPropagation();
               setRetrySeq((n) => n + 1);
             }}

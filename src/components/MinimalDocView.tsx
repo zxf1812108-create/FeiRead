@@ -450,6 +450,7 @@ interface BlockRenderContext {
   docFolderName?: string | null;
   onImageLoaded: () => void;
   onPreviewImage: (payload: DocImagePreviewPayload) => void;
+  isPointMasked?: (clientY: number) => boolean;
   notesByBlockIdx?: Map<number, ReadingNote[]>;
   pendingBookmarkBlockIdx?: number | null;
   onOpenNoteFromMargin?: (noteId: string) => void;
@@ -710,6 +711,7 @@ function renderBlock(
           offsetAttrs={offsetAttrs}
           onImageLoaded={renderCtx.onImageLoaded}
           onPreview={renderCtx.onPreviewImage}
+          isPointMasked={renderCtx.isPointMasked}
         />
       ) : null;
     case 'hr':
@@ -733,6 +735,7 @@ const DocBlockChunk = memo(function DocBlockChunk({
   docFolderName,
   onImageLoaded,
   onPreviewImage,
+  isPointMasked,
   notesByBlockIdx,
   pendingBookmarkBlockIdx,
   onOpenNoteFromMargin,
@@ -745,6 +748,7 @@ const DocBlockChunk = memo(function DocBlockChunk({
   docFolderName?: string | null;
   onImageLoaded: () => void;
   onPreviewImage: (payload: DocImagePreviewPayload) => void;
+  isPointMasked?: (clientY: number) => boolean;
   notesByBlockIdx?: Map<number, ReadingNote[]>;
   pendingBookmarkBlockIdx?: number | null;
   onOpenNoteFromMargin?: (noteId: string) => void;
@@ -754,6 +758,7 @@ const DocBlockChunk = memo(function DocBlockChunk({
     docFolderName,
     onImageLoaded,
     onPreviewImage,
+    isPointMasked,
     notesByBlockIdx,
     pendingBookmarkBlockIdx,
     onOpenNoteFromMargin,
@@ -1745,7 +1750,9 @@ export const MinimalDocView = forwardRef<MinimalDocViewHandle, MinimalDocViewPro
             const prevLineBottom =
               bottomCutIdx > 0 ? bottomLines[bottomCutIdx - 1].bottom : viewTop;
             const safeBottomCutY = Math.max(prevLineBottom + 0.5, bottomCutLine.top - 1);
-            const maxMask = bottomCutLine.isMedia ? Math.max(56, Math.floor(viewHeight * 0.68)) : 56;
+            const maxMask = bottomCutLine.isMedia
+              ? Math.max(56, viewHeight - minRemainingVisible)
+              : 56;
             nextBottom = Math.max(0, Math.min(maxMask, Math.ceil(rawViewBottom - safeBottomCutY)));
           }
         }
@@ -1891,6 +1898,20 @@ export const MinimalDocView = forwardRef<MinimalDocViewHandle, MinimalDocViewPro
 
     const handleDocImagePreview = useCallback((payload: DocImagePreviewPayload) => {
       setPreviewImage(payload);
+    }, []);
+
+    const isPointInEdgeClipMask = useCallback((clientY: number): boolean => {
+      const el = scrollRef.current;
+      if (!el) return false;
+      const topMask = topClipPxRef.current;
+      const bottomMask = bottomClipPxRef.current;
+      if (topMask <= 0 && bottomMask <= 0) return false;
+      const rect = el.getBoundingClientRect();
+      const yPx = clientY - rect.top;
+      return (
+        (topMask > 0 && yPx < topMask) ||
+        (bottomMask > 0 && yPx > rect.height - bottomMask)
+      );
     }, []);
 
     const ensureChunkMountedForBlock = (blockIdx: number): boolean => {
@@ -4427,8 +4448,10 @@ export const MinimalDocView = forwardRef<MinimalDocViewHandle, MinimalDocViewPro
       const hadSelectionOnDown = hadSelectionOnDownRef.current;
       hadSelectionOnDownRef.current = false;
 
+      const inEdgeClipMask = isPointInEdgeClipMask(e.clientY);
       const target = e.target as HTMLElement | null;
       if (
+        !inEdgeClipMask &&
         target?.closest(
           'button, a, img, input, textarea, select, [data-note-marker="true"], [data-image-block="true"], [data-image-preview="true"], [data-outline-modal="true"], [data-copy-popover="true"]'
         )
@@ -4811,6 +4834,7 @@ export const MinimalDocView = forwardRef<MinimalDocViewHandle, MinimalDocViewPro
                                 docFolderName={docFolderName}
                                 onImageLoaded={handleDocImageLoaded}
                                 onPreviewImage={handleDocImagePreview}
+                                isPointMasked={isPointInEdgeClipMask}
                               />
                             </div>
                           );
@@ -4826,6 +4850,7 @@ export const MinimalDocView = forwardRef<MinimalDocViewHandle, MinimalDocViewPro
                           docFolderName,
                           onImageLoaded: handleDocImageLoaded,
                           onPreviewImage: handleDocImagePreview,
+                          isPointMasked: isPointInEdgeClipMask,
                         })
                       )
                     )}
