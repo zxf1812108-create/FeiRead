@@ -9,12 +9,13 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { CloudDownload, Copy, Languages, Wifi, X } from 'lucide-react';
+import { CloudDownload, Copy, Languages, Wifi } from 'lucide-react';
 import { ArticleDoc, ReadingNote } from '../types';
 import { extractLookupWord } from '../utils/mdict';
 import { extractNoteAnchorText, getActiveNotes } from '../utils/notes';
 import { isPureLatinQuotedBlock, splitLatinQuoteSegments } from '../utils/quoteTypography';
 import { DocImageBlock, DocImagePreviewPayload } from './DocImageBlock';
+import { DocImagePreviewModal } from './DocImagePreviewModal';
 import { DocOutlineModal } from './DocOutlineModal';
 import { TranslatePopover } from './TranslatePopover';
 import { BlockNode, formatBytes, parseDocumentBlocks, TocItem } from '../utils/textParser';
@@ -5010,36 +5011,10 @@ export const MinimalDocView = forwardRef<MinimalDocViewHandle, MinimalDocViewPro
         )}
 
         {previewImage && (
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label="图片预览"
-            data-image-preview="true"
-            onClick={() => setPreviewImage(null)}
-            className="fixed inset-0 z-50 bg-black/85 eink:bg-[var(--fei-bg)] flex flex-col items-center justify-center p-4 select-none"
-          >
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                setPreviewImage(null);
-              }}
-              aria-label="关闭图片预览"
-              className="fixed top-[max(1rem,env(safe-area-inset-top))] right-4 z-10 w-10 h-10 rounded-full bg-black/50 eink:bg-[var(--fei-bg-surface)] eink:border eink:border-[var(--fei-border-strong)] text-white eink:text-[var(--fei-text-primary)] inline-flex items-center justify-center cursor-pointer"
-            >
-              <X className="w-5 h-5" />
-            </button>
-            <img
-              src={previewImage.url}
-              alt={previewImage.alt || ''}
-              className="max-w-full max-h-[86vh] w-auto h-auto object-contain rounded-lg eink:rounded-none"
-            />
-            {previewImage.alt && (
-              <div className="mt-3 max-w-[90vw] text-[13px] text-white/85 eink:text-[var(--fei-text-primary)] text-center truncate">
-                {previewImage.alt}
-              </div>
-            )}
-          </div>
+          <DocImagePreviewModal
+            image={previewImage}
+            onClose={() => setPreviewImage(null)}
+          />
         )}
       </div>
     );
