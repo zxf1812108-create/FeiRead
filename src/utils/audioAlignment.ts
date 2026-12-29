@@ -2091,13 +2091,74 @@ export function getActiveSubtitleAnchorRange(
 
   const maxLen = docContent.length;
   let rawStart = Math.max(0, Math.min(maxLen, subAnchors[curIdx].charOffset));
-  let rawEnd =
-    curIdx + 1 < subAnchors.length
-      ? Math.max(rawStart, Math.min(maxLen, subAnchors[curIdx + 1].charOffset))
-      : maxLen;
+  const isLastAnchor = curIdx + 1 >= subAnchors.length;
+  let rawEnd = !isLastAnchor
+    ? Math.max(rawStart, Math.min(maxLen, subAnchors[curIdx + 1].charOffset))
+    : maxLen;
 
-  // Strictly preserve the exact timestamp-to-text span without expanding to enclosing sentence
-  // boundaries; only trim leading/trailing whitespace & newlines.
+  // Estimate median raw chars/sec from nearby anchors to safely bound the final anchor tail
+  // and provide a realistic duration when subdividing an abnormally long trailing span.
+  const estimateMedianCharsPerSec = (): number => {
+    const rates: number[] = [];
+    const startI = Math.max(1, subAnchors.length - 40);
+    for (let i = startI; i < subAnchors.length; i++) {
+      const dt = subAnchors[i].timeSec - subAnchors[i - 1].timeSec;
+      const dc = subAnchors[i].charOffset - subAnchors[i - 1].charOffset;
+      if (dt >= 0.4 && dc >= 2) {
+        const r = dc / dt;
+        if (r >= 1.2 && r <= 24) rates.push(r);
+      }
+    }
+    if (rates.length === 0) return 4.5;
+    rates.sort((a, b) => a - b);
+    return Math.max(1.8, Math.min(16, rates[rates.length >> 1]));
+  };
+
+  const isTermAt = (text: string, idx: number): boolean => {
+    const ch = text[idx];
+    if (ch === '。' || ch === '！' || ch === '？' || ch === '…' || ch === '!' || ch === '?') {
+      return true;
+    }
+    if (ch === '.') {
+      const prev = idx > 0 ? text[idx - 1] : '';
+      const next = idx + 1 < text.length ? text[idx + 1] : '';
+      if (/\d/.test(prev) && /\d/.test(next)) return false;
+      if (next === '.') return false;
+      if (!next || /[\s"'”’」』）)]/.test(next)) return true;
+    }
+    return false;
+  };
+  const isClosingCh = (ch: string): boolean => /["'”’」』）)]/.test(ch);
+
+  // Prevent the final anchor from lighting up entire unmatched trailing paragraphs/appendices
+  if (isLastAnchor && rawEnd > rawStart) {
+    const medianRate = estimateMedianCharsPerSec();
+    const maxTailChars = Math.min(220, Math.max(48, Math.round(medianRate * 12)));
+    const blankLineMatch = /\r?\n[ \t]*\r?\n/.exec(docContent.slice(rawStart, Math.min(maxLen, rawStart + maxTailChars + 40)));
+    if (blankLineMatch && blankLineMatch.index > 0) {
+      rawEnd = Math.min(rawEnd, rawStart + blankLineMatch.index);
+    }
+    if (rawEnd - rawStart > maxTailChars) {
+      let cap = rawStart + maxTailChars;
+      // Prefer snapping forward up to 36 chars to end cleanly on sentence punctuation
+      const searchLim = Math.min(rawEnd, cap + 36);
+      let snapped = -1;
+      for (let k = cap; k < searchLim; k++) {
+        if (docContent[k] === '\n' || docContent[k] === '\r') {
+          snapped = k;
+          break;
+        }
+        if (isTermAt(docContent, k)) {
+          snapped = k + 1;
+          while (snapped < searchLim && isClosingCh(docContent[snapped])) snapped++;
+          break;
+        }
+      }
+      rawEnd = snapped > rawStart ? snapped : cap;
+    }
+  }
+
+  // Strictly preserve the exact timestamp-to-text span; trim leading/trailing whitespace & newlines.
   while (rawStart < rawEnd && /\s/.test(docContent[rawStart])) {
     rawStart++;
   }
@@ -2111,6 +2172,149 @@ export function getActiveSubtitleAnchorRange(
     if (fallbackStart >= maxLen) return null;
     rawStart = fallbackStart;
     rawEnd = Math.min(maxLen, fallbackStart + 1);
+  }
+
+  const cueStartSec = Math.max(0, subAnchors[curIdx].timeSec);
+  const cueEndSec = !isLastAnchor
+    ? Math.max(cueStartSec, subAnchors[curIdx + 1].timeSec)
+    : cueStartSec + Math.max(2.0, (rawEnd - rawStart) / estimateMedianCharsPerSec());
+  const cueDurSec = Math.max(0, cueEndSec - cueStartSec);
+  const spanLen = rawEnd - rawStart;
+
+  // Normal short anchors remain 100% untouched (strict exact timestamp-to-text mapping).
+  if (spanLen <= 55 && cueDurSec <= 8.0) {
+    return { startOffset: rawStart, endOffset: rawEnd, cueIndex: curIdx };
+  }
+
+  // Abnormally long cue (e.g. merged ASR segment or unmatched gap): dynamically subdivide
+  // at runtime using spoken-character weight and natural punctuation/newline boundaries.
+  // Stored real anchors are never mutated, and drift resets completely at the next real anchor.
+  const sliceText = docContent.slice(rawStart, rawEnd);
+  const clauses: Array<{ start: number; end: number; weight: number }> = [];
+
+  const pushClause = (s: number, e: number) => {
+    let cs = s;
+    let ce = e;
+    while (cs < ce && /\s/.test(sliceText[cs])) cs++;
+    while (ce > cs && /\s/.test(sliceText[ce - 1])) ce--;
+    if (ce <= cs) return;
+    let w = 0;
+    for (let k = cs; k < ce; k++) {
+      const code = sliceText.charCodeAt(k);
+      if (
+        (code >= 0x4e00 && code <= 0x9fff) ||
+        (code >= 0x3400 && code <= 0x4dbf) ||
+        (code >= 0x3040 && code <= 0x30ff) ||
+        (code >= 0xac00 && code <= 0xd7af)
+      ) {
+        w += 1;
+      } else if (
+        (code >= 48 && code <= 57) ||
+        (code >= 65 && code <= 90) ||
+        (code >= 97 && code <= 122)
+      ) {
+        w += 0.42;
+      }
+    }
+    clauses.push({ start: rawStart + cs, end: rawStart + ce, weight: Math.max(0.5, w) });
+  };
+
+  // Pass 1: split on newlines and sentence terminators
+  const rawSentParts: Array<{ s: number; e: number }> = [];
+  let partStart = 0;
+  for (let i = 0; i < sliceText.length; i++) {
+    const ch = sliceText[i];
+    if (ch === '\n' || ch === '\r') {
+      rawSentParts.push({ s: partStart, e: i });
+      partStart = i + 1;
+      continue;
+    }
+    if (isTermAt(sliceText, i)) {
+      let endIdx = i + 1;
+      while (endIdx < sliceText.length && isClosingCh(sliceText[endIdx])) {
+        endIdx++;
+      }
+      rawSentParts.push({ s: partStart, e: endIdx });
+      i = endIdx - 1;
+      partStart = endIdx;
+    }
+  }
+  if (partStart < sliceText.length) {
+    rawSentParts.push({ s: partStart, e: sliceText.length });
+  }
+
+  // Pass 2: split overly long sentence parts further at clause punctuation (，；：、,;:)
+  for (const part of rawSentParts) {
+    if (part.e - part.s <= 42) {
+      pushClause(part.s, part.e);
+      continue;
+    }
+    let subStart = part.s;
+    for (let i = part.s; i < part.e; i++) {
+      const ch = sliceText[i];
+      if ('，；：、,;:'.includes(ch) && i - subStart >= 8) {
+        let endIdx = i + 1;
+        while (endIdx < part.e && isClosingCh(sliceText[endIdx])) endIdx++;
+        pushClause(subStart, endIdx);
+        i = endIdx - 1;
+        subStart = endIdx;
+      }
+    }
+    if (subStart < part.e) {
+      pushClause(subStart, part.e);
+    }
+  }
+
+  // Merge tiny fragment (< 6 chars) with neighbor so highlights don't flicker on 1-2 chars
+  const mergedClauses: Array<{ start: number; end: number; weight: number }> = [];
+  for (const c of clauses) {
+    const len = c.end - c.start;
+    if (mergedClauses.length > 0 && len < 6) {
+      const prev = mergedClauses[mergedClauses.length - 1];
+      if (c.start - prev.end <= 4 && c.end - prev.start <= 58) {
+        prev.end = c.end;
+        prev.weight += c.weight;
+        continue;
+      }
+    }
+    mergedClauses.push({ ...c });
+  }
+
+  if (mergedClauses.length >= 2) {
+    const totalWeight = mergedClauses.reduce((acc, c) => acc + c.weight, 0);
+    const frac = cueDurSec > 0.1 ? Math.max(0, Math.min(0.9999, (safeNow - cueStartSec) / cueDurSec)) : 0;
+    const targetWeight = totalWeight * frac;
+    let acc = 0;
+    let chosen = mergedClauses[mergedClauses.length - 1];
+    for (const c of mergedClauses) {
+      acc += c.weight;
+      if (targetWeight <= acc) {
+        chosen = c;
+        break;
+      }
+    }
+    return { startOffset: chosen.start, endOffset: chosen.end, cueIndex: curIdx };
+  }
+
+  // Fallback for huge unpunctuated spans (>120 chars): moving ~42-char window snapped to word boundaries
+  if (spanLen > 120 && cueDurSec > 0.1) {
+    const winChars = 42;
+    const frac = Math.max(0, Math.min(1, (safeNow - cueStartSec) / cueDurSec));
+    const maxStart = Math.max(rawStart, rawEnd - winChars);
+    let winStart = Math.round(rawStart + (maxStart - rawStart) * frac);
+    let winEnd = Math.min(rawEnd, winStart + winChars);
+    // Avoid slicing ASCII words in half
+    while (winStart > rawStart && /[a-zA-Z0-9]/.test(docContent[winStart]) && /[a-zA-Z0-9]/.test(docContent[winStart - 1])) {
+      winStart--;
+    }
+    while (winEnd < rawEnd && /[a-zA-Z0-9]/.test(docContent[winEnd - 1]) && /[a-zA-Z0-9]/.test(docContent[winEnd])) {
+      winEnd++;
+    }
+    while (winStart < winEnd && /\s/.test(docContent[winStart])) winStart++;
+    while (winEnd > winStart && /\s/.test(docContent[winEnd - 1])) winEnd--;
+    if (winEnd > winStart) {
+      return { startOffset: winStart, endOffset: winEnd, cueIndex: curIdx };
+    }
   }
 
   return { startOffset: rawStart, endOffset: rawEnd, cueIndex: curIdx };

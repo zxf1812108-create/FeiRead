@@ -650,10 +650,12 @@ app.post('/api/transcribe/proxy', async (req, res) => {
 
     let text = '';
     let segments: Array<{ start: number; end: number; text: string }> = [];
+    let words: Array<{ start: number; end: number; word: string }> = [];
     try {
       const parsed = JSON.parse(rawText) as {
         text?: string;
         segments?: Array<{ start?: number; end?: number; text?: string }>;
+        words?: Array<{ start?: number; end?: number; word?: string }>;
       };
       text = typeof parsed?.text === 'string' ? parsed.text : '';
       if (Array.isArray(parsed?.segments)) {
@@ -665,11 +667,20 @@ app.post('/api/transcribe/proxy', async (req, res) => {
             text: (s.text || '').trim(),
           }));
       }
+      if (Array.isArray(parsed?.words)) {
+        words = parsed.words
+          .filter((w) => w && typeof w.word === 'string' && w.word.trim().length > 0)
+          .map((w) => ({
+            start: typeof w.start === 'number' && Number.isFinite(w.start) ? w.start : 0,
+            end: typeof w.end === 'number' && Number.isFinite(w.end) ? w.end : 0,
+            word: (w.word || '').trim(),
+          }));
+      }
     } catch {
       text = rawText.trim();
     }
 
-    res.status(200).json({ ok: true, status: upstream.status, text, segments });
+    res.status(200).json({ ok: true, status: upstream.status, text, segments, words });
   } catch (err) {
     const message = err instanceof Error ? err.message : '音频转写请求失败';
     res.status(502).json({

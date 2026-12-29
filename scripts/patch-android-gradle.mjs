@@ -10910,6 +10910,7 @@ public class AudioPlayerPlugin extends Plugin {
 
             String text = "";
             JSArray segmentsArr = new JSArray();
+            JSArray wordsArr = new JSArray();
             try {
                 JSONObject json = new JSONObject(respText);
                 text = json.optString("text", "");
@@ -10927,6 +10928,20 @@ public class AudioPlayerPlugin extends Plugin {
                         segmentsArr.put(item);
                     }
                 }
+                JSONArray wArr = json.optJSONArray("words");
+                if (wArr != null) {
+                    for (int i = 0; i < wArr.length(); i++) {
+                        JSONObject w = wArr.optJSONObject(i);
+                        if (w == null) continue;
+                        String wt = w.optString("word", "").trim();
+                        if (wt.isEmpty()) continue;
+                        JSObject wItem = new JSObject();
+                        wItem.put("start", w.optDouble("start", 0.0));
+                        wItem.put("end", w.optDouble("end", 0.0));
+                        wItem.put("word", wt);
+                        wordsArr.put(wItem);
+                    }
+                }
             } catch (Exception ignored) {
                 text = respText.trim();
             }
@@ -10936,6 +10951,7 @@ public class AudioPlayerPlugin extends Plugin {
             okRes.put("status", status);
             okRes.put("text", text);
             okRes.put("segments", segmentsArr);
+            okRes.put("words", wordsArr);
             return okRes;
         } catch (Exception ex) {
             JSObject err = new JSObject();

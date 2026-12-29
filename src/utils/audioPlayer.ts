@@ -195,6 +195,7 @@ interface AudioPlayerNativePlugin {
     status?: number;
     text?: string;
     segments?: Array<{ start: number; end: number; text: string }>;
+    words?: Array<{ start: number; end: number; word: string }>;
     error?: string;
   }>;
   addListener(
@@ -909,6 +910,7 @@ export interface NativeAudioTranscribeResult {
   status?: number;
   text: string;
   segments: Array<{ start: number; end: number; text: string }>;
+  words?: Array<{ start: number; end: number; word: string }>;
   error?: string;
 }
 
@@ -925,7 +927,7 @@ export async function transcribeNativeAudio(options: {
   endSec?: number;
 }): Promise<NativeAudioTranscribeResult> {
   if (!isNativeAudioAvailable() || !options.uri) {
-    return { ok: false, text: '', segments: [], error: '当前环境不支持原生音频转写' };
+    return { ok: false, text: '', segments: [], words: [], error: '当前环境不支持原生音频转写' };
   }
   try {
     const res = await AudioPlayerNative.transcribeAudio(options);
@@ -934,6 +936,7 @@ export async function transcribeNativeAudio(options: {
       status: res?.status,
       text: typeof res?.text === 'string' ? res.text : '',
       segments: Array.isArray(res?.segments) ? res.segments : [],
+      words: Array.isArray(res?.words) ? res.words : [],
       error: res?.error,
     };
   } catch (err) {
@@ -941,6 +944,7 @@ export async function transcribeNativeAudio(options: {
       ok: false,
       text: '',
       segments: [],
+      words: [],
       error: err instanceof Error ? err.message : '原生音频转写失败',
     };
   }

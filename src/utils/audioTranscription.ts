@@ -54,7 +54,7 @@ export const ASR_PRESETS: Record<AsrPresetId, AsrPresetDefinition> = {
     model: 'FunAudioLLM/SenseVoiceSmall',
     responseFormat: 'json',
     requiresToken: true,
-    hint: '国内直连免代理，中文与中英混合效果好（自动静音切片生成锚点）',
+    hint: '国内直连免代理，中文效果好（无逐句时间戳，约 60 秒粗切；精确对齐建议 Groq 或自定义 Whisper）',
   },
   custom: {
     id: 'custom',
@@ -201,6 +201,187 @@ function joinSegmentText(existing: string, addition: string): string {
   return `${existing} ${addition}`;
 }
 
+interface RawTimedWord {
+  start: number;
+  end: number;
+  word: string;
+}
+
+/**
+ * Group optional word-level timestamps into fine 2–6s short-sentence segments
+ * based on natural pauses (>= 0.45s), sentence/clause punctuation, and length limits.
+ */
+function buildSegmentsFromWords(
+  words: RawTimedWord[],
+  offsetSec = 0
+): TranscribedSegment[] {
+  const valid = words
+    .map((w) => ({
+      start: offsetSec + Math.max(0, Number.isFinite(w.start) ? w.start : 0),
+      end: offsetSec + Math.max(0, Number.isFinite(w.end) ? w.end : 0),
+      word: (w.word || '').trim(),
+    }))
+    .filter((w) => w.word.length > 0)
+    .sort((a, b) => a.start - b.start);
+
+  if (valid.length === 0) return [];
+
+  const result: TranscribedSegment[] = [];
+  let bufText = '';
+  let bufStart = valid[0].start;
+  let bufEnd = Math.max(valid[0].start, valid[0].end);
+  let bufUnits = 0;
+
+  const flush = () => {
+    const cleaned = cleanSegmentText(bufText);
+    if (cleaned) {
+      result.push({
+        startSec: bufStart,
+        endSec: Math.max(bufStart, bufEnd),
+        text: cleaned,
+      });
+    }
+    bufText = '';
+    bufUnits = 0;
+  };
+
+  for (let i = 0; i < valid.length; i++) {
+    const w = valid[i];
+    const gap = bufText ? w.start - bufEnd : 0;
+    const durBefore = bufText ? bufEnd - bufStart : 0;
+
+    if (bufText && (gap >= 0.45 || durBefore >= 6.0 || bufUnits >= 42)) {
+      flush();
+    }
+
+    if (!bufText) {
+      bufStart = w.start;
+      bufText = w.word;
+    } else {
+      bufText = joinSegmentText(bufText, w.word);
+    }
+    bufEnd = Math.max(w.start, w.end, bufEnd);
+    bufUnits += estimateDisplayUnits(w.word);
+
+    const durNow = bufEnd - bufStart;
+    const endsSentence = /[。！？!?…]["'”’」』）)]?$/.test(w.word) || (/\.$/.test(w.word) && !/\.\.\.$/.test(w.word) && !/\d\.$/.test(w.word));
+    const endsClause = /[，；：、,;:]["'”’」』）)]?$/.test(w.word);
+    if ((endsSentence && durNow >= 1.4) || (endsClause && (durNow >= 3.2 || bufUnits >= 22))) {
+      flush();
+    }
+  }
+  flush();
+  return result;
+}
+
+/**
+ * Split an overly long timed segment (> 6.5s or > 38 display units) into balanced
+ * 2–6s sub-segments along sentence/clause punctuation using spoken-character weight.
+ */
+function splitLongSegment(seg: TranscribedSegment): TranscribedSegment[] {
+  const text = cleanSegmentText(seg.text);
+  const startSec = Math.max(0, Number.isFinite(seg.startSec) ? seg.startSec : 0);
+  const endSec = Math.max(startSec, Number.isFinite(seg.endSec) ? seg.endSec : startSec);
+  const dur = endSec - startSec;
+  const totalUnits = estimateDisplayUnits(text);
+
+  if (!text || (dur <= 6.5 && totalUnits <= 38)) {
+    return text ? [{ startSec, endSec, text }] : [];
+  }
+
+  // Pass 1: split on sentence terminators
+  const pieces: string[] = [];
+  let start = 0;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    const isSentEnd =
+      ch === '。' ||
+      ch === '！' ||
+      ch === '？' ||
+      ch === '…' ||
+      ch === '!' ||
+      ch === '?' ||
+      (ch === '.' &&
+        !(i > 0 && /\d/.test(text[i - 1]) && i + 1 < text.length && /\d/.test(text[i + 1])) &&
+        text[i + 1] !== '.' &&
+        (i + 1 >= text.length || /[\s"'”’」』）)]/.test(text[i + 1])));
+    if (isSentEnd) {
+      let endIdx = i + 1;
+      while (endIdx < text.length && /["'”’」』）)]/.test(text[endIdx])) endIdx++;
+      const chunk = text.slice(start, endIdx).trim();
+      if (chunk) pieces.push(chunk);
+      i = endIdx - 1;
+      start = endIdx;
+    }
+  }
+  if (start < text.length) {
+    const tail = text.slice(start).trim();
+    if (tail) pieces.push(tail);
+  }
+
+  // Pass 2: break long sentence pieces further on clause punctuation
+  const finePieces: string[] = [];
+  for (const p of pieces) {
+    if (estimateDisplayUnits(p) <= 28) {
+      finePieces.push(p);
+      continue;
+    }
+    let s = 0;
+    for (let i = 0; i < p.length; i++) {
+      if ('，；：、,;:'.includes(p[i]) && i - s >= 6) {
+        let e = i + 1;
+        while (e < p.length && /["'”’」』）)]/.test(p[e])) e++;
+        const sub = p.slice(s, e).trim();
+        if (sub) finePieces.push(sub);
+        i = e - 1;
+        s = e;
+      }
+    }
+    if (s < p.length) {
+      const tail = p.slice(s).trim();
+      if (tail) finePieces.push(tail);
+    }
+  }
+
+  // Merge adjacent pieces up to ~2–6s / <= 34 units so anchors aren't overly fragmented
+  const targetChunkUnits =
+    dur > 0 ? Math.max(12, Math.min(34, (totalUnits / dur) * 4.2)) : 26;
+  const grouped: string[] = [];
+  for (const p of finePieces) {
+    if (grouped.length === 0) {
+      grouped.push(p);
+      continue;
+    }
+    const prev = grouped[grouped.length - 1];
+    const combinedUnits = estimateDisplayUnits(prev) + estimateDisplayUnits(p);
+    if (estimateDisplayUnits(prev) < 8 || combinedUnits <= targetChunkUnits) {
+      grouped[grouped.length - 1] = joinSegmentText(prev, p);
+    } else {
+      grouped.push(p);
+    }
+  }
+
+  if (grouped.length < 2) {
+    return [{ startSec, endSec, text }];
+  }
+
+  const weights = grouped.map((g) => Math.max(0.5, estimateDisplayUnits(g)));
+  const weightSum = weights.reduce((a, b) => a + b, 0);
+  const out: TranscribedSegment[] = [];
+  let cursorTime = startSec;
+  for (let i = 0; i < grouped.length; i++) {
+    const segDur = dur > 0 ? (weights[i] / weightSum) * dur : 0;
+    const segEnd = i === grouped.length - 1 ? endSec : Math.min(endSec, cursorTime + segDur);
+    out.push({
+      startSec: cursorTime,
+      endSec: Math.max(cursorTime, segEnd),
+      text: grouped[i],
+    });
+    cursorTime = segEnd;
+  }
+  return out;
+}
+
 /**
  * Format timed transcription segments into readable paragraphs while preserving
  * exact (charOffset, timeSec) anchors for sub-second audio alignment.
@@ -325,6 +506,7 @@ async function uploadWebAudioChunk(options: {
   ok: boolean;
   text: string;
   segments: Array<{ start: number; end: number; text: string }>;
+  words: RawTimedWord[];
   error?: string;
 }> {
   const { blob, fileName, mimeType, config, token, signal } = options;
@@ -348,12 +530,13 @@ async function uploadWebAudioChunk(options: {
       });
       const raw = await resp.text();
       if (!resp.ok) {
-        return { ok: false, text: '', segments: [], error: `局域网转写服务返回 HTTP ${resp.status}` };
+        return { ok: false, text: '', segments: [], words: [], error: `局域网转写服务返回 HTTP ${resp.status}` };
       }
       try {
         const parsed = JSON.parse(raw) as {
           text?: string;
           segments?: Array<{ start?: number; end?: number; text?: string }>;
+          words?: Array<{ start?: number; end?: number; word?: string }>;
         };
         return {
           ok: true,
@@ -367,15 +550,25 @@ async function uploadWebAudioChunk(options: {
                   text: (s.text || '').trim(),
                 }))
             : [],
+          words: Array.isArray(parsed?.words)
+            ? parsed.words
+                .filter((w) => w && typeof w.word === 'string' && w.word.trim())
+                .map((w) => ({
+                  start: typeof w.start === 'number' ? w.start : 0,
+                  end: typeof w.end === 'number' ? w.end : 0,
+                  word: (w.word || '').trim(),
+                }))
+            : [],
         };
       } catch {
-        return { ok: true, text: raw.trim(), segments: [] };
+        return { ok: true, text: raw.trim(), segments: [], words: [] };
       }
     } catch (err) {
       return {
         ok: false,
         text: '',
         segments: [],
+        words: [],
         error: err instanceof Error ? err.message : '直连局域网转写服务失败',
       };
     }
@@ -403,12 +596,14 @@ async function uploadWebAudioChunk(options: {
     ok?: boolean;
     text?: string;
     segments?: Array<{ start: number; end: number; text: string }>;
+    words?: RawTimedWord[];
     error?: string;
   };
   return {
     ok: Boolean(data?.ok),
     text: typeof data?.text === 'string' ? data.text : '',
     segments: Array.isArray(data?.segments) ? data.segments : [],
+    words: Array.isArray(data?.words) ? data.words : [],
     error: data?.error,
   };
 }
@@ -588,20 +783,26 @@ export async function transcribeImportedAudio(options: {
       throw new Error(res.error || '音频转写失败，请检查服务地址、Key 与网络。');
     }
 
-    if (res.segments.length > 0) {
+    if (res.words && res.words.length >= 2) {
+      collectedSegments.push(...buildSegmentsFromWords(res.words, 0));
+    } else if (res.segments.length > 0) {
       for (const seg of res.segments) {
-        collectedSegments.push({
-          startSec: seg.start,
-          endSec: seg.end,
-          text: seg.text,
-        });
+        collectedSegments.push(
+          ...splitLongSegment({
+            startSec: seg.start,
+            endSec: seg.end,
+            text: seg.text,
+          })
+        );
       }
     } else if (res.text.trim()) {
-      collectedSegments.push({
-        startSec: 0,
-        endSec: durationSec || 0,
-        text: res.text.trim(),
-      });
+      collectedSegments.push(
+        ...splitLongSegment({
+          startSec: 0,
+          endSec: durationSec || 0,
+          text: res.text.trim(),
+        })
+      );
     }
   } else {
     // Long audio or non-timestamp model: split along natural speech pauses
@@ -663,6 +864,7 @@ export async function transcribeImportedAudio(options: {
         ok: boolean;
         text: string;
         segments: Array<{ start: number; end: number; text: string }>;
+        words?: RawTimedWord[];
         error?: string;
       };
 
@@ -700,20 +902,26 @@ export async function transcribeImportedAudio(options: {
         );
       }
 
-      if (res.segments.length > 0) {
+      if (res.words && res.words.length >= 2) {
+        collectedSegments.push(...buildSegmentsFromWords(res.words, startSec));
+      } else if (res.segments.length > 0) {
         for (const seg of res.segments) {
-          collectedSegments.push({
-            startSec: startSec + Math.max(0, seg.start),
-            endSec: startSec + Math.max(seg.start, seg.end),
-            text: seg.text,
-          });
+          collectedSegments.push(
+            ...splitLongSegment({
+              startSec: startSec + Math.max(0, seg.start),
+              endSec: startSec + Math.max(seg.start, seg.end),
+              text: seg.text,
+            })
+          );
         }
       } else if (res.text.trim()) {
-        collectedSegments.push({
-          startSec,
-          endSec,
-          text: res.text.trim(),
-        });
+        collectedSegments.push(
+          ...splitLongSegment({
+            startSec,
+            endSec,
+            text: res.text.trim(),
+          })
+        );
       }
     }
   }

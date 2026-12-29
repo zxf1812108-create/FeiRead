@@ -93,7 +93,7 @@ export function normalizeForAlignment(raw: string): NormalizedAlignmentText {
       (code >= 0x61 && code <= 0x7a);
 
     if (isCjk || isAsciiAlnum) {
-      chars.push(isAsciiAlnum ? ch.toLowerCase() : ch);
+      chars.push(ch === '〇' ? '0' : isAsciiAlnum ? ch.toLowerCase() : ch);
       rawIndices.push(i);
     }
     i++;
@@ -322,27 +322,57 @@ export function alignTranscriptAnchorsToDoc(
     const winStart = left.docNormPos + 1;
     const winEnd = right.docNormPos;
     const winLen = winEnd - winStart;
-    if (winLen < 4 || winLen > 4500) continue;
+    if (winLen < 4 || winLen > 8000) continue;
 
     let lastDoc = left.docNormPos;
     for (let k = left.anchorIdx + 1; k < right.anchorIdx; k++) {
       const tPos = anchorNormPos[k];
-      if (tPos + 4 > trNorm.norm.length) continue;
-      const needle = trNorm.norm.slice(tPos, Math.min(trNorm.norm.length, tPos + 5));
-      if (needle.length < 4) continue;
       const searchStart = Math.max(winStart, lastDoc + 1);
       if (searchStart >= winEnd) break;
-      const found = docNorm.norm.indexOf(needle, searchStart);
-      if (found !== -1 && found < winEnd) {
-        const matchLen = measureCommonPrefix(trNorm.norm, tPos, docNorm.norm, found, 12);
-        if (matchLen >= 4) {
+      const remainWin = winEnd - searchStart;
+      const allowShort3 = remainWin <= 120;
+      const minNeed = allowShort3 ? 3 : 4;
+      let matchedDocPos = -1;
+      let matchedLen = 0;
+
+      // Try homophone/filler-tolerant shifts near the start of each unmatched cue
+      for (const shift of [0, 1, 2, 4]) {
+        const probeStart = tPos + shift;
+        if (probeStart + minNeed > trNorm.norm.length) continue;
+        const nLen = Math.min(probeStart + 5 <= trNorm.norm.length ? 5 : 4, trNorm.norm.length - probeStart);
+        const needles: string[] = [];
+        if (nLen >= 4) needles.push(trNorm.norm.slice(probeStart, probeStart + nLen));
+        if (allowShort3 && trNorm.norm.length - probeStart >= 3) {
+          needles.push(trNorm.norm.slice(probeStart, probeStart + 3));
+        }
+        for (const needle of needles) {
+          const found = docNorm.norm.indexOf(needle, searchStart);
+          if (found === -1 || found >= winEnd) continue;
+          const docPos = Math.max(searchStart, found - shift);
+          if (docPos >= winEnd) continue;
+          const mLen = measureCommonPrefix(trNorm.norm, tPos, docNorm.norm, docPos, 14);
+          if (mLen >= minNeed && mLen > matchedLen) {
+            matchedLen = mLen;
+            matchedDocPos = docPos;
+          }
+          // Exact shift=0 strong hit can stop early
+          if (shift === 0 && mLen >= 5) break;
+        }
+        if (shift === 0 && matchedLen >= 5) break;
+      }
+
+      if (matchedDocPos !== -1) {
+        // Sanity check: keep monotonic local speed inside the window
+        const dt = Math.max(0.1, transcriptAnchors[k].timeSec - left.timeSec);
+        const dd = matchedDocPos - left.docNormPos;
+        if (dd / dt <= 52) {
           filled.push({
             anchorIdx: k,
             timeSec: transcriptAnchors[k].timeSec,
-            docNormPos: found,
-            score: matchLen,
+            docNormPos: matchedDocPos,
+            score: matchedLen,
           });
-          lastDoc = found;
+          lastDoc = matchedDocPos;
         }
       }
     }
@@ -361,8 +391,8 @@ export function alignTranscriptAnchorsToDoc(
   if (speeds.length >= 6) {
     speeds.sort((a, b) => a - b);
     const median = speeds[speeds.length >> 1];
-    const minSpeed = Math.max(0.15, median * 0.14);
-    const maxSpeed = Math.min(60, median * 5.8);
+    const minSpeed = Math.max(0.1, median * 0.1);
+    const maxSpeed = Math.min(65, median * 6.5);
     cleaned = filled.filter((pt, idx) => {
       if (idx === 0 || idx === filled.length - 1) return true;
       const prev = filled[idx - 1];
