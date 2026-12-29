@@ -1398,6 +1398,74 @@ function buildEffectivePoints(
   return pts;
 }
 
+interface CharTimePoint {
+  charOffset: number;
+  timeSec: number;
+}
+
+/**
+ * Advance `offset` past any leading whitespace/newlines so exact page-start alignment
+ * lands on the first visible character of the page.
+ */
+export function skipLeadingWhitespaceOffset(docContent: string, offset: number): number {
+  const len = docContent.length;
+  let i = Math.max(0, Math.min(len, Math.round(offset)));
+  while (i < len && /\s/.test(docContent[i])) {
+    i++;
+  }
+  return i;
+}
+
+/**
+ * Build a strictly monotonic list of `(charOffset, timeSec)` points directly from
+ * exact `subtitleAnchors` without applying the heuristic `minWeightGap` thinning
+ * used for coarse manual calibration anchors.
+ */
+function buildExactSubtitlePoints(
+  docContent: string,
+  durationSec: number,
+  subAnchors: AudioSubtitleAnchor[]
+): CharTimePoint[] {
+  const maxLen = docContent.length;
+  const safeDuration = Math.max(0, Number.isFinite(durationSec) ? durationSec : 0);
+  const valid: CharTimePoint[] = [];
+  for (const a of subAnchors) {
+    if (!Number.isFinite(a.charOffset) || !Number.isFinite(a.timeSec)) continue;
+    const offset = Math.max(0, Math.min(maxLen, Math.round(a.charOffset)));
+    const timeSec = Math.max(0, safeDuration > 0 ? Math.min(safeDuration, a.timeSec) : a.timeSec);
+    valid.push({ charOffset: offset, timeSec });
+  }
+  if (valid.length === 0) return [];
+  valid.sort((a, b) => a.charOffset - b.charOffset || a.timeSec - b.timeSec);
+
+  const pts: CharTimePoint[] = [];
+  for (const pt of valid) {
+    if (pts.length === 0) {
+      pts.push(pt);
+      continue;
+    }
+    const last = pts[pts.length - 1];
+    if (pt.charOffset === last.charOffset) {
+      // Keep the earliest valid timestamp at the same charOffset if strictly monotonic with prior
+      continue;
+    }
+    if (pt.timeSec <= last.timeSec) {
+      continue;
+    }
+    pts.push(pt);
+  }
+
+  if (pts.length === 0) return [];
+  if (pts[0].charOffset > 0) {
+    pts.unshift({ charOffset: 0, timeSec: 0 });
+  }
+  const last = pts[pts.length - 1];
+  if (last.charOffset < maxLen && safeDuration > last.timeSec) {
+    pts.push({ charOffset: maxLen, timeSec: safeDuration });
+  }
+  return pts;
+}
+
 /**
  * Map a document character offset (e.g. top visible line of reading screen) to audio time in seconds.
  */
@@ -1409,6 +1477,33 @@ export function charOffsetToAudioTime(
 ): number {
   const safeDuration = Math.max(0, Number.isFinite(durationSec) ? durationSec : 0);
   if (!docContent || safeDuration <= 0) return 0;
+
+  // Exact timestamp anchors: map directly on the un-thinned charOffset<->timeSec anchors
+  const subAnchors = binding?.subtitleAnchors;
+  if (subAnchors && subAnchors.length >= 2) {
+    const exactPts = buildExactSubtitlePoints(docContent, safeDuration, subAnchors);
+    if (exactPts.length >= 2) {
+      const targetChar = Math.max(0, Math.min(docContent.length, charOffset));
+      if (targetChar <= exactPts[0].charOffset) return exactPts[0].timeSec;
+      if (targetChar >= exactPts[exactPts.length - 1].charOffset) {
+        return exactPts[exactPts.length - 1].timeSec;
+      }
+      let lo = 0;
+      let hi = exactPts.length - 1;
+      while (lo + 1 < hi) {
+        const mid = (lo + hi) >> 1;
+        if (exactPts[mid].charOffset <= targetChar) lo = mid;
+        else hi = mid;
+      }
+      const p0 = exactPts[lo];
+      const p1 = exactPts[hi];
+      const frac =
+        p1.charOffset > p0.charOffset
+          ? (targetChar - p0.charOffset) / (p1.charOffset - p0.charOffset)
+          : 0;
+      return Math.max(0, Math.min(safeDuration, p0.timeSec + (p1.timeSec - p0.timeSec) * frac));
+    }
+  }
 
   const profile = buildSpokenWeightProfile(docContent);
   if (profile.totalWeight <= 0) {
@@ -1451,6 +1546,30 @@ export function audioTimeToCharOffset(
   if (!docContent || safeDuration <= 0) return 0;
 
   const t = Math.max(0, Math.min(safeDuration, Number.isFinite(timeSec) ? timeSec : 0));
+
+  // Exact timestamp anchors: invert directly on the un-thinned charOffset<->timeSec anchors
+  const subAnchors = binding?.subtitleAnchors;
+  if (subAnchors && subAnchors.length >= 2) {
+    const exactPts = buildExactSubtitlePoints(docContent, safeDuration, subAnchors);
+    if (exactPts.length >= 2) {
+      if (t <= exactPts[0].timeSec) return exactPts[0].charOffset;
+      if (t >= exactPts[exactPts.length - 1].timeSec) {
+        return exactPts[exactPts.length - 1].charOffset;
+      }
+      let lo = 0;
+      let hi = exactPts.length - 1;
+      while (lo + 1 < hi) {
+        const mid = (lo + hi) >> 1;
+        if (exactPts[mid].timeSec <= t) lo = mid;
+        else hi = mid;
+      }
+      const p0 = exactPts[lo];
+      const p1 = exactPts[hi];
+      const frac = p1.timeSec > p0.timeSec ? (t - p0.timeSec) / (p1.timeSec - p0.timeSec) : 0;
+      return Math.round(p0.charOffset + (p1.charOffset - p0.charOffset) * frac);
+    }
+  }
+
   const profile = buildSpokenWeightProfile(docContent);
   if (profile.totalWeight <= 0) {
     return Math.round((t / safeDuration) * docContent.length);
@@ -1971,120 +2090,30 @@ export function getActiveSubtitleAnchorRange(
   }
 
   const maxLen = docContent.length;
-  const rawStart = Math.max(0, Math.min(maxLen, subAnchors[curIdx].charOffset));
+  let rawStart = Math.max(0, Math.min(maxLen, subAnchors[curIdx].charOffset));
   let rawEnd =
     curIdx + 1 < subAnchors.length
       ? Math.max(rawStart, Math.min(maxLen, subAnchors[curIdx + 1].charOffset))
       : maxLen;
 
-  // Trim trailing whitespace/newlines so highlight ends neatly on the last spoken glyph
+  // Strictly preserve the exact timestamp-to-text span without expanding to enclosing sentence
+  // boundaries; only trim leading/trailing whitespace & newlines.
+  while (rawStart < rawEnd && /\s/.test(docContent[rawStart])) {
+    rawStart++;
+  }
   while (rawEnd > rawStart && /\s/.test(docContent[rawEnd - 1])) {
     rawEnd--;
   }
-  // If trimmed range is empty (e.g. duplicate offsets), extend to next sentence-ish boundary
+
+  // Fallback for degenerate/duplicate anchor offsets
   if (rawEnd <= rawStart) {
-    rawEnd = Math.min(maxLen, rawStart + 1);
+    const fallbackStart = skipLeadingWhitespaceOffset(docContent, subAnchors[curIdx].charOffset);
+    if (fallbackStart >= maxLen) return null;
+    rawStart = fallbackStart;
+    rawEnd = Math.min(maxLen, fallbackStart + 1);
   }
-  const isSentenceTerminatorAt = (text: string, idx: number): boolean => {
-    const ch = text[idx];
-    if (ch === '。' || ch === '！' || ch === '？' || ch === '…') return true;
-    if (ch === '!' || ch === '?') return true;
-    if (ch === '.') {
-      const prev = idx > 0 ? text[idx - 1] : '';
-      const next = idx + 1 < text.length ? text[idx + 1] : '';
-      // Skip decimals (e.g. 3.14) and ellipses middle dots
-      if (/\d/.test(prev) && /\d/.test(next)) return false;
-      if (next === '.') return false;
-      // Treat as sentence end when followed by whitespace, EOF, newline, or closing quote/bracket
-      if (!next || /[\s"'”’」』）)]/.test(next)) return true;
-    }
-    return false;
-  };
 
-  const isClosingPunct = (ch: string): boolean => /["'”’」』）)]/.test(ch);
-
-  const expandToSentenceBounds = (
-    text: string,
-    segStart: number,
-    segEnd: number
-  ): { start: number; end: number } => {
-    const len = text.length;
-    const maxExpand = 180;
-    let start = segStart;
-    let end = segEnd;
-
-    // Pick a representative anchor inside the active cue (first non-whitespace char)
-    while (start < end && /\s/.test(text[start])) start++;
-    if (start >= len) return { start: segStart, end: segEnd };
-
-    // Expand backward to the start of the enclosing sentence (never crossing paragraph newline)
-    let b = start;
-    let bSteps = 0;
-    while (b > 0 && bSteps < maxExpand) {
-      const prevCh = text[b - 1];
-      if (prevCh === '\n' || prevCh === '\r') break;
-      // Check if previous non-closing char is a sentence terminator
-      if (isSentenceTerminatorAt(text, b - 1)) {
-        break;
-      }
-      if (isClosingPunct(prevCh) && b >= 2 && isSentenceTerminatorAt(text, b - 2)) {
-        break;
-      }
-      b--;
-      bSteps++;
-    }
-    // Skip leading whitespace/closing punctuation left behind after previous sentence's terminator
-    while (b < start && (/\s/.test(text[b]) || (b > 0 && isClosingPunct(text[b]) && isSentenceTerminatorAt(text, b - 1)))) {
-      b++;
-    }
-
-    // Expand forward from the start/middle of the cue to the end of its sentence
-    // (if the cue already contains a sentence terminator, stop cleanly at the cue's last sentence end)
-    let f = Math.max(start, segEnd - 1);
-    while (f > start && /\s/.test(text[f])) f--;
-    if (!isSentenceTerminatorAt(text, f) && !(f > 0 && isClosingPunct(text[f]) && isSentenceTerminatorAt(text, f - 1))) {
-      let cursor = f + 1;
-      let fSteps = 0;
-      while (cursor < len && fSteps < maxExpand) {
-        const ch = text[cursor];
-        if (ch === '\n' || ch === '\r') break;
-        if (isSentenceTerminatorAt(text, cursor)) {
-          f = cursor;
-          while (f + 1 < len && isClosingPunct(text[f + 1])) {
-            f++;
-          }
-          break;
-        }
-        cursor++;
-        fSteps++;
-      }
-      if (fSteps >= maxExpand) {
-        // Fallback: avoid lighting up a huge unpunctuated block
-        f = Math.max(start, segEnd - 1);
-      }
-    } else if (isSentenceTerminatorAt(text, f)) {
-      while (f + 1 < len && isClosingPunct(text[f + 1])) {
-        f++;
-      }
-    }
-
-    let finalStart = b;
-    let finalEnd = Math.min(len, f + 1);
-    // Final sanity cap for extremely long unpunctuated spans
-    if (finalEnd - finalStart > 340) {
-      finalStart = segStart;
-      finalEnd = segEnd;
-    }
-    while (finalStart < finalEnd && /\s/.test(text[finalStart])) finalStart++;
-    while (finalEnd > finalStart && /\s/.test(text[finalEnd - 1])) finalEnd--;
-    if (finalEnd <= finalStart) {
-      return { start: segStart, end: segEnd };
-    }
-    return { start: finalStart, end: finalEnd };
-  };
-
-  const expanded = expandToSentenceBounds(docContent, rawStart, rawEnd);
-  return { startOffset: expanded.start, endOffset: expanded.end, cueIndex: curIdx };
+  return { startOffset: rawStart, endOffset: rawEnd, cueIndex: curIdx };
 }
 
 /**

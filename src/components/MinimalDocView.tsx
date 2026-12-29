@@ -1899,7 +1899,7 @@ export const MinimalDocView = forwardRef<MinimalDocViewHandle, MinimalDocViewPro
     ]);
 
     const recomputeHighlightOverlay = useCallback(
-      (allowAutoFollow: boolean) => {
+      (allowAutoFollow: boolean, isForceFollow = false) => {
         const range = activeHighlightRangeRef.current;
         const el = scrollRef.current;
         const articleEl = articleRef.current;
@@ -1951,10 +1951,24 @@ export const MinimalDocView = forwardRef<MinimalDocViewHandle, MinimalDocViewPro
               if (bot > maxBottom) maxBottom = bot;
             }
             const fitsInViewport = maxBottom - minTop <= el.clientHeight * 0.75;
-            if (fitsInViewport) {
-              shouldJump = minTop < effectiveTop - 4 || maxBottom > effectiveBottom - 2;
+            if (isForceFollow) {
+              shouldJump = fitsInViewport
+                ? minTop < effectiveTop - 4 || maxBottom > effectiveBottom - 2
+                : minTop < effectiveTop - 4 || minTop > effectiveBottom - 28;
+            } else if (fitsInViewport) {
+              const tailStillVisibleOnCurrentPage =
+                minTop < effectiveTop - 4 &&
+                maxBottom > effectiveTop + 6 &&
+                maxBottom <= effectiveBottom - 2;
+              shouldJump =
+                !tailStillVisibleOnCurrentPage &&
+                (minTop < effectiveTop - 4 || maxBottom > effectiveBottom - 2);
             } else {
-              shouldJump = minTop < effectiveTop - 4 || minTop > effectiveBottom - 28;
+              const bodyVisibleOnCurrentPage =
+                minTop < effectiveTop - 4 && maxBottom > effectiveTop + 24;
+              shouldJump =
+                !bodyVisibleOnCurrentPage &&
+                (minTop < effectiveTop - 4 || minTop > effectiveBottom - 28);
             }
           }
 
@@ -2051,13 +2065,15 @@ export const MinimalDocView = forwardRef<MinimalDocViewHandle, MinimalDocViewPro
     }, []);
 
     useLayoutEffect(() => {
+      let isForceFollow = false;
       if (forceFollowNonce !== prevForceFollowNonceRef.current) {
         prevForceFollowNonceRef.current = forceFollowNonce;
+        isForceFollow = true;
         cancelUserViewportNavigatedTimer();
         lastManualScrollAtRef.current = 0;
         lastFollowedHighlightStartRef.current = null;
       }
-      recomputeHighlightOverlay(true);
+      recomputeHighlightOverlay(true, isForceFollow);
     }, [
       activeHighlightRange?.start,
       activeHighlightRange?.end,

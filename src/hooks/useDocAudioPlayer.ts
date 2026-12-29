@@ -13,6 +13,7 @@ import {
   getVirtualTimeline,
   isMultiTrackBinding,
   resolveAlignTargetCharOffset,
+  skipLeadingWhitespaceOffset,
   seekRelativeSnappedToSentenceStart,
   stepAudioBySentence,
   trackPosToVirtualTime,
@@ -1082,25 +1083,26 @@ export function useDocAudioPlayer({
       if (hasExactSubtitles && effectiveDur > 0 && curDoc.content) {
         const visibleRange = docViewRef.current?.getVisibleCharOffsetRange();
         if (visibleRange) {
-          const pausedOffset = audioTimeToCharOffset(
+          const pausedRange = getActiveSubtitleAnchorRange(
             curDoc.content,
             baseVirtual,
-            effectiveDur,
             latestBinding
           );
-          const nearTopStart = baseVirtual < 2 && visibleRange.start < 120;
+          const pausedOffset = pausedRange
+            ? pausedRange.startOffset
+            : audioTimeToCharOffset(curDoc.content, baseVirtual, effectiveDur, latestBinding);
+          const nearTopStart = baseVirtual < 2 && visibleRange.start < 40;
           const isPausedOnVisiblePage =
             nearTopStart ||
-            (pausedOffset >= visibleRange.start - 40 && pausedOffset <= visibleRange.end + 40);
+            (pausedOffset >= visibleRange.start && pausedOffset < visibleRange.end);
           if (!isPausedOnVisiblePage) {
-            const alignedOffset = resolveAlignTargetCharOffset(
+            const pageStartOffset = skipLeadingWhitespaceOffset(
               curDoc.content,
-              visibleRange.start,
-              visibleRange.end
+              visibleRange.start
             );
             const pageStartSec = charOffsetToAudioTime(
               curDoc.content,
-              alignedOffset,
+              pageStartOffset,
               effectiveDur,
               latestBinding
             );
@@ -1255,11 +1257,10 @@ export function useDocAudioPlayer({
         docViewRef.current?.getCurrentVisibleCharOffset() ??
         curDoc.lastCharOffset ??
         0;
-      const alignedOffset = resolveAlignTargetCharOffset(
-        curDoc.content,
-        rawVisibleStart,
-        visibleRange?.end
-      );
+      const hasExactSubtitles = (latestBinding.subtitleAnchors?.length ?? 0) >= 2;
+      const alignedOffset = hasExactSubtitles
+        ? skipLeadingWhitespaceOffset(curDoc.content, rawVisibleStart)
+        : resolveAlignTargetCharOffset(curDoc.content, rawVisibleStart, visibleRange?.end);
 
       const rawTargetSec = charOffsetToAudioTime(
         curDoc.content,
@@ -1270,7 +1271,8 @@ export function useDocAudioPlayer({
       let targetSec = Math.max(0, Math.min(Math.max(0, effectiveDur - 1.0), rawTargetSec));
 
       // Tier 2: Refine target timestamp to nearest local speech silence boundary on Android
-      if (latestBinding.sourceType === 'android-saf' && isNativeAudioAvailable()) {
+      // (skip for exact-timestamp docs so playback strictly follows actual timestamp mapping)
+      if (!hasExactSubtitles && latestBinding.sourceType === 'android-saf' && isNativeAudioAvailable()) {
         const { trackIndex, trackTimeSec } = virtualTimeToTrackPos(latestBinding, targetSec);
         const tracks = getBindingTracks(latestBinding);
         const targetTrack = tracks[trackIndex];
@@ -1852,6 +1854,7 @@ export function useDocAudioPlayer({
 
   const handleUserViewportNavigated = useCallback(
     async ({
+      reason,
       visibleStartOffset,
       visibleEndOffset,
     }: {
@@ -1883,20 +1886,19 @@ export function useDocAudioPlayer({
         : audioTimeToCharOffset(curDoc.content, curVirtual, effectiveDur, curBinding);
       const activeEnd = activeRange ? activeRange.endOffset : activeStart + 1;
 
-      // If the currently playing sentence is still visible on screen (e.g. slight scroll tweak),
-      // keep playing smoothly instead of interrupting it.
-      const overlapsVisible =
-        activeEnd >= visibleStartOffset - 16 && activeStart <= visibleEndOffset + 16;
-      if (overlapsVisible) return;
+      const isExplicitPageMove =
+        reason === 'page-up' || reason === 'page-down' || reason === 'jump';
+      // For explicit page turns/jumps, keep playing only if the active cue starts on the new page;
+      // for gentle scrolling, keep playing while any part of the active cue remains visible.
+      const keepCurrentPlayback = isExplicitPageMove
+        ? activeStart >= visibleStartOffset && activeStart < visibleEndOffset
+        : activeEnd > visibleStartOffset && activeStart < visibleEndOffset;
+      if (keepCurrentPlayback) return;
 
-      const alignedOffset = resolveAlignTargetCharOffset(
-        curDoc.content,
-        visibleStartOffset,
-        visibleEndOffset
-      );
+      const pageStartOffset = skipLeadingWhitespaceOffset(curDoc.content, visibleStartOffset);
       const rawTargetSec = charOffsetToAudioTime(
         curDoc.content,
-        alignedOffset,
+        pageStartOffset,
         effectiveDur,
         curBinding
       );
