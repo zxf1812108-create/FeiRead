@@ -6821,7 +6821,9 @@ export default function App() {
                 mdictPopupRef.current?.pageDown();
               }
             }}
-            disableVolumeKeyPageTurn={isAudioPlaying}
+            disableVolumeKeyPageTurn={
+              isAudioPlaying || aiTts.status === 'playing' || aiTts.status === 'loading'
+            }
             onViewStateChange={(state) => {
               handleUpdateDocViewState(selectedDoc.id, state);
               notifyReadingActivity();
