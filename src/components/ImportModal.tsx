@@ -15,6 +15,7 @@ import {
 import { FolderNode } from '../types';
 import { AudioSubtitleAnchor, isSupportedAudioFileName } from '../utils/audioAlignment';
 import { isNativeAudioAvailable, pickNativeAudioFile } from '../utils/audioPlayer';
+import { useKeepScreenOnWhile } from '../hooks/useReaderWakeLock';
 import {
   ASR_PRESETS,
   AsrLanguageOption,
@@ -116,6 +117,8 @@ export const ImportModal: React.FC<ImportModalProps> = ({
   const [transcribeStatus, setTranscribeStatus] = useState('');
   const audioInputRef = useRef<HTMLInputElement>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
+
+  useKeepScreenOnWhile(transcribing);
 
   useEffect(() => {
     let alive = true;

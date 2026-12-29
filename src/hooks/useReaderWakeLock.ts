@@ -22,13 +22,37 @@ interface UseReaderWakeLockOptions {
   onIdleTimeout?: () => void;
 }
 
+let keepScreenOnHoldCount = 0;
+const keepScreenOnListeners = new Set<() => void>();
+
+function notifyKeepScreenOnHolders() {
+  keepScreenOnListeners.forEach((listener) => listener());
+}
+
+/**
+ * Prevents the screen from auto-locking while a foreground task (such as AI audio
+ * alignment or audio import/transcription) is active. Shares the single wake-lock
+ * owner in `useReaderWakeLock` via reference counting so locks never conflict.
+ */
+export function useKeepScreenOnWhile(active: boolean): void {
+  useEffect(() => {
+    if (!active) return;
+    keepScreenOnHoldCount += 1;
+    notifyKeepScreenOnHolders();
+    return () => {
+      keepScreenOnHoldCount = Math.max(0, keepScreenOnHoldCount - 1);
+      notifyKeepScreenOnHolders();
+    };
+  }, [active]);
+}
+
 /**
  * Unified screen wake lock & inactivity controller for reading mode (audio playback,
- * pure text reading, and whistle page-turn).
+ * pure text reading, and whistle page-turn) plus temporary foreground task holds.
  * - Single owner of native `FLAG_KEEP_SCREEN_ON`, Web Screen Wake Lock API, and the
- *   unified inactivity timer so all reading modes stay strictly consistent.
- * - Releases immediately when leaving reading mode, opening blocking popups, backgrounding/screen-off,
- *   or exceeding the configured inactivity timeout.
+ *   unified inactivity timer so all modes stay strictly consistent.
+ * - Releases immediately when leaving reading mode (and no task hold is active),
+ *   backgrounding/screen-off, or exceeding the configured inactivity timeout.
  */
 export function useReaderWakeLock({
   readingActive,
@@ -36,6 +60,16 @@ export function useReaderWakeLock({
   onIdleTimeout,
 }: UseReaderWakeLockOptions) {
   const [idleExpired, setIdleExpired] = useState(false);
+  const [holdCount, setHoldCount] = useState(() => keepScreenOnHoldCount);
+
+  useEffect(() => {
+    const sync = () => setHoldCount(keepScreenOnHoldCount);
+    keepScreenOnListeners.add(sync);
+    sync();
+    return () => {
+      keepScreenOnListeners.delete(sync);
+    };
+  }, []);
 
   const wakeLockSentinelRef = useRef<WebWakeLockSentinel | null>(null);
   const keepOnActiveRef = useRef(false);
@@ -152,7 +186,7 @@ export function useReaderWakeLock({
   }, [readingActive, notifyReadingActivity]);
 
   // Single source of truth for hardware wake lock state
-  const shouldKeepScreenOn = Boolean(readingActive && !idleExpired);
+  const shouldKeepScreenOn = Boolean(holdCount > 0 || (readingActive && !idleExpired));
 
   useEffect(() => {
     if (shouldKeepScreenOn) {

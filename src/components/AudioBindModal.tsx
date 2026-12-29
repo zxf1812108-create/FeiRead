@@ -23,6 +23,7 @@ import {
 } from '../utils/audioPlayer';
 import { deleteWebAudioBlobsForDoc, saveWebAudioBlob } from '../utils/audioStorage';
 import { formatBytes } from '../utils/textParser';
+import { useKeepScreenOnWhile } from '../hooks/useReaderWakeLock';
 
 interface AudioBindModalProps {
   docId: string;
@@ -77,6 +78,8 @@ export const AudioBindModal: React.FC<AudioBindModalProps> = ({
   const [aiAlignProgress, setAiAlignProgress] = useState('');
   const aiAlignAbortRef = useRef<AbortController | null>(null);
   const isMountedRef = useRef(true);
+
+  useKeepScreenOnWhile(aiAlignRunning || working);
 
   useEffect(() => {
     isMountedRef.current = true;
