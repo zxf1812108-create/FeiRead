@@ -835,3 +835,151 @@ export function findVisualLineBoxForCharOffset(
     height: fallbackHeight,
   };
 }
+
+export interface TextHighlightBox {
+  top: number;
+  left: number;
+  width: number;
+  height: number;
+}
+
+/**
+ * Compute per-line highlight overlay rectangles (relative to `articleEl`) for the
+ * document slice `[startOffset, endOffset)` without mutating any DOM text nodes.
+ */
+export function findTextHighlightBoxesForCharRange(
+  articleEl: HTMLElement,
+  rawContent: string,
+  startOffset: number,
+  endOffset: number
+): TextHighlightBox[] {
+  if (!rawContent || endOffset <= startOffset) return [];
+  const safeStart = Math.max(0, Math.min(rawContent.length, startOffset));
+  const safeEnd = Math.max(safeStart, Math.min(rawContent.length, endOffset));
+  if (safeEnd <= safeStart) return [];
+
+  const articleRect = articleEl.getBoundingClientRect();
+  if (articleRect.width <= 0) return [];
+
+  const blockEls = articleEl.querySelectorAll<HTMLElement>('[data-start-offset][data-end-offset]');
+  const boxes: TextHighlightBox[] = [];
+  const range = document.createRange();
+
+  for (let i = 0; i < blockEls.length; i++) {
+    const el = blockEls[i];
+    const bStart = Number(el.getAttribute('data-start-offset'));
+    const bEnd = Number(el.getAttribute('data-end-offset'));
+    if (!Number.isFinite(bStart) || !Number.isFinite(bEnd)) continue;
+    if (bEnd <= safeStart) continue;
+    if (bStart >= safeEnd) break;
+
+    const overlapStart = Math.max(bStart, safeStart);
+    const overlapEnd = Math.min(bEnd, safeEnd);
+    if (overlapEnd <= overlapStart) continue;
+
+    const blockRaw = rawContent.slice(bStart, bEnd);
+    const localStart = overlapStart - bStart;
+    const localEnd = overlapEnd - bStart;
+    const localMap = buildNormalizedTextMap(blockRaw, true, true);
+    if (!localMap.norm || localMap.rawIndices.length === 0) continue;
+
+    const domMap = collectNormalizedDomMap(el);
+    if (!domMap.norm || domMap.points.length === 0) continue;
+
+    let normStart = localMap.rawIndices.findIndex((ri) => ri >= localStart);
+    if (normStart === -1) continue;
+    let normEnd = -1;
+    for (let k = localMap.rawIndices.length - 1; k >= normStart; k--) {
+      if (localMap.rawIndices[k] < localEnd) {
+        normEnd = k;
+        break;
+      }
+    }
+    if (normEnd < normStart) continue;
+
+    // Map normalized raw range onto DOM normalized range via exact substring match when possible
+    let domStart = Math.min(
+      domMap.points.length - 1,
+      Math.max(
+        0,
+        localMap.norm.length === domMap.norm.length
+          ? normStart
+          : Math.round((normStart / Math.max(1, localMap.norm.length)) * domMap.norm.length)
+      )
+    );
+    let domEnd = Math.min(
+      domMap.points.length - 1,
+      Math.max(
+        domStart,
+        localMap.norm.length === domMap.norm.length
+          ? normEnd
+          : Math.round((normEnd / Math.max(1, localMap.norm.length)) * domMap.norm.length)
+      )
+    );
+
+    const needle = localMap.norm.slice(normStart, normEnd + 1);
+    if (needle.length >= 4 && localMap.norm.length !== domMap.norm.length) {
+      const approxRatio = normStart / Math.max(1, localMap.norm.length);
+      const found = findClosestOccurrence(
+        domMap.norm,
+        needle.slice(0, Math.min(needle.length, 32)),
+        domMap.norm.length,
+        (m) => m / Math.max(1, domMap.norm.length),
+        approxRatio
+      );
+      if (found !== null) {
+        domStart = found;
+        domEnd = Math.min(domMap.points.length - 1, found + needle.length - 1);
+      }
+    }
+
+    const startPt = domMap.points[domStart];
+    const endPt = domMap.points[domEnd];
+    if (!startPt?.node?.nodeValue || !endPt?.node?.nodeValue) continue;
+
+    try {
+      const safeNodeStart = Math.min(startPt.offset, startPt.node.nodeValue.length);
+      const safeNodeEnd = Math.min(endPt.offset + 1, endPt.node.nodeValue.length);
+      range.setStart(startPt.node, safeNodeStart);
+      range.setEnd(endPt.node, Math.max(safeNodeStart, safeNodeEnd));
+      const clientRects = range.getClientRects();
+      for (let rIdx = 0; rIdx < clientRects.length; rIdx++) {
+        const r = clientRects[rIdx];
+        if (r.width < 1 || r.height < 2) continue;
+        boxes.push({
+          top: r.top - articleRect.top,
+          left: r.left - articleRect.left,
+          width: r.width,
+          height: r.height,
+        });
+      }
+    } catch {
+      // ignore invalid DOM range edge case
+    }
+  }
+
+  if (boxes.length <= 1) return boxes;
+
+  // Merge adjacent/overlapping rects on the same visual line into clean continuous highlight bars
+  boxes.sort((a, b) => (Math.abs(a.top - b.top) < 4 ? a.left - b.left : a.top - b.top));
+  const merged: TextHighlightBox[] = [{ ...boxes[0] }];
+  for (let i = 1; i < boxes.length; i++) {
+    const cur = boxes[i];
+    const prev = merged[merged.length - 1];
+    const overlapY = Math.min(prev.top + prev.height, cur.top + cur.height) - Math.max(prev.top, cur.top);
+    const minH = Math.min(prev.height, cur.height);
+    if (overlapY > minH * 0.45) {
+      const left = Math.min(prev.left, cur.left);
+      const right = Math.max(prev.left + prev.width, cur.left + cur.width);
+      const top = Math.min(prev.top, cur.top);
+      const bottom = Math.max(prev.top + prev.height, cur.top + cur.height);
+      prev.left = left;
+      prev.top = top;
+      prev.width = right - left;
+      prev.height = bottom - top;
+    } else {
+      merged.push({ ...cur });
+    }
+  }
+  return merged;
+}

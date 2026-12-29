@@ -23,6 +23,8 @@ import {
   X,
 } from 'lucide-react';
 import { LocalBackupSection } from './LocalBackupSection';
+import { TtsSettingsSection } from './TtsSettingsSection';
+import { TtsConfig } from '../utils/ttsService';
 import {
   ApplyRestoreResult,
   LocalBackupSnapshotMeta,
@@ -136,6 +138,11 @@ interface SyncModalProps {
   onToggleLanWebDav: (next: boolean) => void;
   onCopyLanWebDavText: (text: string, toastMsg: string) => void;
   onRequestLanWebDavBatteryUnrestricted: () => void;
+  ttsConfig: TtsConfig;
+  onChangeTtsConfig: (next: TtsConfig) => void;
+  onPreviewTts: (cfg: TtsConfig) => void;
+  isTtsPreviewPlaying: boolean;
+  onStopTtsPreview: () => void;
   dictionaries: MdictDictionarySummary[];
   activeDictId: string | null;
   onImportDictFiles: (files: FileList) => Promise<void>;
@@ -253,6 +260,11 @@ export const SyncModal: React.FC<SyncModalProps> = ({
   onToggleLanWebDav,
   onCopyLanWebDavText,
   onRequestLanWebDavBatteryUnrestricted,
+  ttsConfig,
+  onChangeTtsConfig,
+  onPreviewTts,
+  isTtsPreviewPlaying,
+  onStopTtsPreview,
   dictionaries,
   activeDictId,
   onImportDictFiles,
@@ -3178,9 +3190,17 @@ export const SyncModal: React.FC<SyncModalProps> = ({
             </>
           )}
 
-          {/* 标签 4：工具（直连传输、词典） */}
+          {/* 标签 4：工具（AI 朗读、直连传输、词典） */}
           {activeTab === 'tools' && (
             <>
+              <TtsSettingsSection
+                config={ttsConfig}
+                onChange={onChangeTtsConfig}
+                onPreview={onPreviewTts}
+                isPreviewPlaying={isTtsPreviewPlaying}
+                onStopPreview={onStopTtsPreview}
+              />
+
               <section className="space-y-2">
                 <h3 className="px-0.5 text-[13.5px] font-medium text-[var(--fei-text-primary)]">
                   直连

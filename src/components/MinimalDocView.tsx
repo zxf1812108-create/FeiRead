@@ -9,7 +9,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { CloudDownload, Copy, Languages, Wifi } from 'lucide-react';
+import { CloudDownload, Copy, Languages, Volume2, Wifi } from 'lucide-react';
 import { ArticleDoc, ReadingNote } from '../types';
 import { extractLookupWord } from '../utils/mdict';
 import { extractNoteAnchorText, getActiveNotes } from '../utils/notes';
@@ -24,8 +24,10 @@ import {
   extractExactVisualLineText,
   findBlocksInClientYRange,
   findScrollTopForCharOffset,
+  findTextHighlightBoxesForCharRange,
   findVisualLineBoxForCharOffset,
   resolveReadViewportCharOffset,
+  TextHighlightBox,
 } from '../utils/docAnchor';
 import {
   hasNativeTouchTracking,
@@ -89,6 +91,8 @@ export interface MinimalDocViewHandle {
   isOutlineOpen: () => boolean;
   openOutline: () => void;
   openSearch: () => void;
+  getActiveSelectedText: () => string;
+  getActiveSelectionRange: () => { text: string; startOffset: number } | null;
 }
 
 export type MdictPhraseProbeOutcome = 'hit' | 'prefix' | 'miss' | 'cancelled';
@@ -130,6 +134,10 @@ interface MinimalDocViewProps {
   }) => void;
   onFetchRemoteBody: () => Promise<void>;
   onReturnToTree: () => void;
+  showSpeakButton?: boolean;
+  onSpeakSelectedText?: (text: string, startOffset?: number) => void;
+  activeHighlightRange?: { start: number; end: number } | null;
+  followActiveHighlight?: boolean;
 }
 
 interface CopyPopoverState {
@@ -809,6 +817,10 @@ export const MinimalDocView = forwardRef<MinimalDocViewHandle, MinimalDocViewPro
       onManualPageDown,
       onFetchRemoteBody,
       onReturnToTree,
+      showSpeakButton = false,
+      onSpeakSelectedText,
+      activeHighlightRange = null,
+      followActiveHighlight = true,
     },
     ref
   ) {
@@ -1020,6 +1032,15 @@ export const MinimalDocView = forwardRef<MinimalDocViewHandle, MinimalDocViewPro
     const pendingBookmarkCharOffsetRef = useRef<number | null>(pendingBookmarkCharOffset);
     pendingBookmarkCharOffsetRef.current = pendingBookmarkCharOffset;
     const [marginMarkers, setMarginMarkers] = useState<MarginBookmarkMarker[]>([]);
+    const [highlightBoxes, setHighlightBoxes] = useState<TextHighlightBox[]>([]);
+    const activeHighlightRangeRef = useRef<{ start: number; end: number } | null>(
+      activeHighlightRange
+    );
+    activeHighlightRangeRef.current = activeHighlightRange;
+    const followActiveHighlightRef = useRef<boolean>(followActiveHighlight);
+    followActiveHighlightRef.current = followActiveHighlight;
+    const lastManualScrollAtRef = useRef<number>(0);
+    const lastFollowedHighlightStartRef = useRef<number | null>(null);
 
     const notesByBlockIdx = useMemo(() => {
       const map = new Map<number, ReadingNote[]>();
@@ -1860,6 +1881,125 @@ export const MinimalDocView = forwardRef<MinimalDocViewHandle, MinimalDocViewPro
       recomputeMarginMarkers,
     ]);
 
+    const recomputeHighlightOverlay = useCallback(
+      (allowAutoFollow: boolean) => {
+        const range = activeHighlightRangeRef.current;
+        const el = scrollRef.current;
+        const articleEl = articleRef.current;
+        const raw = contentRef.current;
+        if (!range || !el || !articleEl || !raw || range.end <= range.start) {
+          lastFollowedHighlightStartRef.current = null;
+          setHighlightBoxes((prev) => (prev.length === 0 ? prev : []));
+          return;
+        }
+
+        const safeStart = Math.max(0, Math.min(raw.length, range.start));
+        const safeEnd = Math.max(safeStart, Math.min(raw.length, range.end));
+        if (safeEnd <= safeStart) {
+          setHighlightBoxes((prev) => (prev.length === 0 ? prev : []));
+          return;
+        }
+
+        const boxes = findTextHighlightBoxesForCharRange(articleEl, raw, safeStart, safeEnd);
+
+        const canAutoFollow =
+          allowAutoFollow &&
+          followActiveHighlightRef.current &&
+          lastFollowedHighlightStartRef.current !== safeStart &&
+          !isUserPressing() &&
+          performance.now() - lastManualScrollAtRef.current > 3500 &&
+          !isMdictPopupOpenRef.current &&
+          !showOutlineRef.current &&
+          !previewImageRef.current &&
+          !copyPopoverRef.current &&
+          !webCustomSelectionRef.current &&
+          !(window.getSelection()?.toString()?.trim());
+
+        if (canAutoFollow) {
+          let shouldJump = false;
+          if (boxes.length === 0) {
+            shouldJump = true;
+          } else {
+            const containerRect = el.getBoundingClientRect();
+            const articleRect = articleEl.getBoundingClientRect();
+            const articleTopInScroll = articleRect.top - containerRect.top + el.scrollTop;
+            const effectiveTop = el.scrollTop + topClipPxRef.current;
+            const effectiveBottom = el.scrollTop + el.clientHeight - bottomClipPxRef.current;
+            let minTop = Infinity;
+            let maxBottom = -Infinity;
+            for (const b of boxes) {
+              const t = b.top + articleTopInScroll;
+              const bot = t + b.height;
+              if (t < minTop) minTop = t;
+              if (bot > maxBottom) maxBottom = bot;
+            }
+            const fitsInViewport = maxBottom - minTop <= el.clientHeight * 0.75;
+            if (fitsInViewport) {
+              shouldJump = minTop < effectiveTop - 4 || maxBottom > effectiveBottom - 2;
+            } else {
+              shouldJump = minTop < effectiveTop - 4 || minTop > effectiveBottom - 28;
+            }
+          }
+
+          if (shouldJump) {
+            lastFollowedHighlightStartRef.current = safeStart;
+            jumpToCharOffsetInternal(safeStart, true);
+            window.requestAnimationFrame(() => {
+              const curRange = activeHighlightRangeRef.current;
+              const curArt = articleRef.current;
+              const curRaw = contentRef.current;
+              if (!curRange || !curArt || !curRaw) return;
+              const nextBoxes = findTextHighlightBoxesForCharRange(
+                curArt,
+                curRaw,
+                curRange.start,
+                curRange.end
+              );
+              setHighlightBoxes(nextBoxes);
+            });
+            return;
+          }
+        }
+
+        setHighlightBoxes((prev) => {
+          if (
+            prev.length === boxes.length &&
+            prev.every(
+              (p, i) =>
+                Math.abs(p.top - boxes[i].top) <= 1 &&
+                Math.abs(p.left - boxes[i].left) <= 1 &&
+                Math.abs(p.width - boxes[i].width) <= 1 &&
+                Math.abs(p.height - boxes[i].height) <= 1
+            )
+          ) {
+            return prev;
+          }
+          return boxes;
+        });
+      },
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+      []
+    );
+
+    const recomputeHighlightOverlayRef = useRef(recomputeHighlightOverlay);
+    recomputeHighlightOverlayRef.current = recomputeHighlightOverlay;
+
+    useLayoutEffect(() => {
+      recomputeHighlightOverlay(true);
+    }, [
+      activeHighlightRange?.start,
+      activeHighlightRange?.end,
+      followActiveHighlight,
+      doc.id,
+      content,
+      fontSize,
+      autoHyphenate,
+      contentWidth,
+      mountedRange.start,
+      mountedRange.end,
+      recomputeHighlightOverlay,
+    ]);
+
     useEffect(() => {
       let cancelled = false;
       document.fonts?.ready
@@ -1895,6 +2035,7 @@ export const MinimalDocView = forwardRef<MinimalDocViewHandle, MinimalDocViewPro
       measureMountedChunksNowRef.current();
       scheduleEdgeClipUpdateRef.current();
       recomputeMarginMarkersRef.current();
+      recomputeHighlightOverlayRef.current(false);
     }, []);
 
     const handleDocImagePreview = useCallback((payload: DocImagePreviewPayload) => {
@@ -2430,6 +2571,31 @@ export const MinimalDocView = forwardRef<MinimalDocViewHandle, MinimalDocViewPro
       getCurrentVisibleCharOffset() {
         return captureCurrentCharOffset();
       },
+      getActiveSelectedText() {
+        const liveSel = window.getSelection()?.toString() || '';
+        return (
+          liveSel ||
+          webCustomSelectionRef.current?.text ||
+          copyPopoverRef.current?.text ||
+          ''
+        )
+          .replace(/\u00AD/g, '')
+          .trim();
+      },
+      getActiveSelectionRange() {
+        const liveSelObj = window.getSelection();
+        const text = (
+          liveSelObj?.toString() ||
+          webCustomSelectionRef.current?.text ||
+          copyPopoverRef.current?.text ||
+          ''
+        )
+          .replace(/\u00AD/g, '')
+          .trim();
+        if (!text) return null;
+        const startOffset = resolveSelectionStartOffset(text, liveSelObj);
+        return { text, startOffset };
+      },
       getVisibleCharOffsetRange() {
         const raw = contentRef.current;
         const start = captureCurrentCharOffset();
@@ -2573,6 +2739,7 @@ export const MinimalDocView = forwardRef<MinimalDocViewHandle, MinimalDocViewPro
       if (isRecentProgrammatic) {
         return;
       }
+      lastManualScrollAtRef.current = performance.now();
       if (pendingTypographyAnchorRef.current) {
         if (Math.abs(el.scrollTop - lastProgrammaticScrollTopRef.current) > 8) {
           clearTypographyLock();
@@ -2825,6 +2992,115 @@ export const MinimalDocView = forwardRef<MinimalDocViewHandle, MinimalDocViewPro
       lastSelectionClearedOnReleaseAtRef.current = performance.now();
       if (textToTranslate) {
         setTranslateText(textToTranslate);
+      }
+    };
+
+    const resolveSelectionStartOffset = (
+      selectedText: string,
+      liveSelObj: Selection | null
+    ): number => {
+      const raw = contentRef.current;
+      const articleEl = articleRef.current;
+      if (!raw || !selectedText) return -1;
+
+      const needle = selectedText.slice(0, 48).trim();
+      const approxBase = captureCurrentCharOffset();
+
+      // 1. Prefer the exact DOM block containing the live selection start
+      if (liveSelObj && liveSelObj.rangeCount > 0 && articleEl) {
+        try {
+          const range = liveSelObj.getRangeAt(0);
+          const startNode = range.startContainer;
+          if (articleEl.contains(startNode)) {
+            const startEl =
+              startNode.nodeType === Node.ELEMENT_NODE
+                ? (startNode as HTMLElement)
+                : startNode.parentElement;
+            const blockEl = startEl?.closest<HTMLElement>('[data-start-offset][data-end-offset]');
+            if (blockEl) {
+              const bStart = Number(blockEl.getAttribute('data-start-offset'));
+              const bEnd = Number(blockEl.getAttribute('data-end-offset'));
+              if (Number.isFinite(bStart) && Number.isFinite(bEnd) && bEnd > bStart) {
+                const blockRaw = raw.slice(bStart, bEnd);
+                const exactIdx = needle ? blockRaw.indexOf(needle) : -1;
+                if (exactIdx !== -1) {
+                  return bStart + exactIdx;
+                }
+                const shortNeedle = needle.slice(0, 16);
+                if (shortNeedle.length >= 2) {
+                  const shortIdx = blockRaw.indexOf(shortNeedle);
+                  if (shortIdx !== -1) {
+                    return bStart + shortIdx;
+                  }
+                }
+                // Fallback: proportional position inside the block
+                const preRange = document.createRange();
+                preRange.selectNodeContents(blockEl);
+                preRange.setEnd(range.startContainer, range.startOffset);
+                const preLen = preRange.toString().replace(/\u00AD/g, '').length;
+                const fullLen = (blockEl.textContent || '').replace(/\u00AD/g, '').length;
+                if (fullLen > 0) {
+                  return Math.min(
+                    bEnd,
+                    bStart + Math.round((preLen / fullLen) * (bEnd - bStart))
+                  );
+                }
+                return bStart;
+              }
+            }
+          }
+        } catch {
+          // fall through to text search
+        }
+      }
+
+      // 2. Fallback for web custom selection / popover: find closest exact occurrence near viewport
+      const searchSnippet = needle.slice(0, 28);
+      if (searchSnippet.length >= 2) {
+        let bestIdx = -1;
+        let bestDist = Infinity;
+        let fromIdx = 0;
+        while (fromIdx < raw.length) {
+          const found = raw.indexOf(searchSnippet, fromIdx);
+          if (found === -1) break;
+          const dist = Math.abs(found - approxBase);
+          if (dist < bestDist) {
+            bestDist = dist;
+            bestIdx = found;
+          }
+          fromIdx = found + 1;
+        }
+        if (bestIdx !== -1) return bestIdx;
+      }
+
+      return -1;
+    };
+
+    const handleSpeakPopoverClick = (e: React.MouseEvent<HTMLButtonElement>) => {
+      e.preventDefault();
+      e.stopPropagation();
+
+      const liveSelObj = window.getSelection();
+      const liveSel = liveSelObj?.toString() || '';
+      const textToSpeak = (
+        liveSel ||
+        webCustomSelectionRef.current?.text ||
+        copyPopoverRef.current?.text ||
+        ''
+      )
+        .replace(/\u00AD/g, '')
+        .trim();
+      const startOffset = textToSpeak ? resolveSelectionStartOffset(textToSpeak, liveSelObj) : -1;
+      setCopyPopover(null);
+      clearWebCustomSelection();
+      try {
+        window.getSelection()?.removeAllRanges();
+      } catch {
+        // ignore
+      }
+      lastSelectionClearedOnReleaseAtRef.current = performance.now();
+      if (textToSpeak) {
+        onSpeakSelectedText?.(textToSpeak, startOffset >= 0 ? startOffset : undefined);
       }
     };
 
@@ -4736,6 +5012,22 @@ export const MinimalDocView = forwardRef<MinimalDocViewHandle, MinimalDocViewPro
                   useWebCustomTouchSelection ? 'select-none' : ''
                 }`}
               >
+                {highlightBoxes.length > 0 && (
+                  <div aria-hidden="true" className="pointer-events-none absolute inset-0 z-[1]">
+                    {highlightBoxes.map((b, idx) => (
+                      <span
+                        key={idx}
+                        style={{
+                          left: `${b.left}px`,
+                          top: `${b.top}px`,
+                          width: `${b.width}px`,
+                          height: `${b.height}px`,
+                        }}
+                        className="absolute rounded-[3px] bg-[var(--fei-text-primary)]/[0.09] eink:bg-transparent eink:rounded-none eink:border-b-[1.5px] eink:border-[var(--fei-text-primary)]"
+                      />
+                    ))}
+                  </div>
+                )}
                 {webCustomSelection && webCustomSelection.rects.length > 0 && (
                   <div aria-hidden="true" className="pointer-events-none absolute inset-0 z-[1]">
                     {webCustomSelection.rects.map((r, idx) => (
@@ -4972,6 +5264,33 @@ export const MinimalDocView = forwardRef<MinimalDocViewHandle, MinimalDocViewPro
               <Languages className="w-3.5 h-3.5 shrink-0 opacity-80 eink:opacity-100" strokeWidth={1.9} />
               <span>翻译</span>
             </button>
+            {showSpeakButton && onSpeakSelectedText && (
+              <>
+                <span
+                  aria-hidden="true"
+                  className="w-[0.5px] h-4 bg-[var(--fei-selbar-divider)] shrink-0"
+                />
+                <button
+                  type="button"
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                  }}
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                  }}
+                  onTouchStart={(e) => {
+                    e.stopPropagation();
+                  }}
+                  onClick={handleSpeakPopoverClick}
+                  aria-label="朗读选中内容"
+                  className="rounded-[7px] px-3 py-2 inline-flex items-center gap-1.5 text-[13px] font-medium leading-none text-[var(--fei-selbar-text)] hover:bg-black/5 dark:hover:bg-white/10 active:bg-black/10 dark:active:bg-white/15 eink:hover:bg-transparent eink:active:bg-transparent eink:[-webkit-tap-highlight-color:transparent] transition-colors eink:transition-none whitespace-nowrap select-none cursor-pointer"
+                >
+                  <Volume2 className="w-3.5 h-3.5 shrink-0 opacity-80 eink:opacity-100" strokeWidth={1.9} />
+                  <span>朗读</span>
+                </button>
+              </>
+            )}
           </div>
         )}
 

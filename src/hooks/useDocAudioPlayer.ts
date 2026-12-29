@@ -1083,6 +1083,60 @@ export function useDocAudioPlayer({
   }, []);
 
   /**
+   * Jump directly to the audio timestamp corresponding to a document character offset
+   * and start (or continue) local offline playback. Used when the user selects a sentence
+   * in a document with exact subtitle/transcription anchors and taps "朗读".
+   */
+  const handlePlayAudioFromCharOffset = useCallback(
+    async (charOffset: number): Promise<boolean> => {
+      const curDoc = docRef.current;
+      const curBinding = bindingRef.current;
+      if (!curDoc || !curBinding || !curDoc.content) return false;
+      if (!isPlaybackAllowedNow()) return false;
+
+      seekBurstRef.current.lastTapAt = 0;
+      sentenceBurstRef.current.lastTapAt = 0;
+      pendingAlignCalRef.current = null;
+
+      setAudioBusy(true);
+      try {
+        const loaded = await ensureActiveTrackLoaded(curBinding);
+        if (!loaded.ok) return false;
+
+        const latestBinding = bindingRef.current || curBinding;
+        const tl = getVirtualTimeline(latestBinding);
+        const effectiveDur =
+          tl.totalDurationSec > 0
+            ? tl.totalDurationSec
+            : loaded.totalDurationSec > 0
+              ? loaded.totalDurationSec
+              : latestBinding.durationSec || 0;
+        if (effectiveDur <= 0) {
+          onToastRef.current('读取时长失败');
+          return false;
+        }
+
+        const safeOffset = Math.max(0, Math.min(curDoc.content.length, Math.round(charOffset)));
+        const rawTargetSec = charOffsetToAudioTime(
+          curDoc.content,
+          safeOffset,
+          effectiveDur,
+          latestBinding
+        );
+        const targetSec = Math.max(0, Math.min(Math.max(0, effectiveDur - 0.5), rawTargetSec));
+        const ok = await seekOrPlayVirtualPosition(latestBinding, targetSec, true);
+        if (ok) {
+          setShowMiniBar(true);
+        }
+        return ok;
+      } finally {
+        setAudioBusy(false);
+      }
+    },
+    [ensureActiveTrackLoaded, isPlaybackAllowedNow, seekOrPlayVirtualPosition]
+  );
+
+  /**
    * "对齐" button (available during active playback):
    * 1. Immediately silences/pauses underlying audio while probing so stale audio doesn't keep playing.
    * 2. Snaps screen-top visible offset to the cleanest first complete sentence on screen.
@@ -1716,6 +1770,7 @@ export function useDocAudioPlayer({
     handleStepAudioSentence: handleStepSentence,
     handleSeekAudioRelative: handleSeekRelative,
     handleAlignAudioToCurrentPage,
+    handlePlayAudioFromCharOffset,
     handleSelectAudioTrack: handleSelectTrack,
     handleStepAudioTrack: handleStepTrack,
     handleShowAudioVolume: handleShowSystemVolume,

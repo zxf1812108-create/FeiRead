@@ -323,6 +323,171 @@ app.post('/api/translate/proxy', async (req, res) => {
   }
 });
 
+function escapeXmlForSsml(input: string): string {
+  return input
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function getSsmlLangFromVoice(voice: string): string {
+  const m = voice.match(/^([a-z]{2,3}-[A-Z]{2})-/);
+  return m ? m[1] : 'zh-CN';
+}
+
+app.post('/api/tts/proxy', async (req, res) => {
+  try {
+    const payload = (req.body || {}) as {
+      provider?: string;
+      text?: string;
+      voice?: string;
+      rate?: number;
+      region?: string;
+      token?: string;
+    };
+
+    const provider = payload.provider === 'azure' || payload.provider === 'siliconflow'
+      ? payload.provider
+      : '';
+    const text = typeof payload.text === 'string' ? payload.text.trim() : '';
+    const voice = typeof payload.voice === 'string' ? payload.voice.trim() : '';
+    const token = typeof payload.token === 'string' ? payload.token.trim() : '';
+    const rawRate = typeof payload.rate === 'number' && Number.isFinite(payload.rate) ? payload.rate : 1.0;
+    const rate = Math.min(2.0, Math.max(0.5, rawRate));
+
+    if (!provider || !text || !voice) {
+      res.status(400).json({ ok: false, error: '缺少语音服务、朗读文本或音色参数。' });
+      return;
+    }
+    if (text.length > 1500) {
+      res.status(400).json({ ok: false, error: '单段朗读文本过长（最多 1500 字符）。' });
+      return;
+    }
+    if (!token) {
+      res.status(400).json({ ok: false, error: '请先在设置中填写对应的 API Key。' });
+      return;
+    }
+    if (!/^[a-zA-Z0-9._:/-]+$/.test(voice) || voice.length > 120) {
+      res.status(400).json({ ok: false, error: '音色名称格式不正确。' });
+      return;
+    }
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 25_000);
+    let upstream: globalThis.Response;
+
+    if (provider === 'azure') {
+      const region = typeof payload.region === 'string' ? payload.region.trim().toLowerCase() : '';
+      if (!/^[a-z0-9-]{2,32}$/.test(region)) {
+        clearTimeout(timeoutId);
+        res.status(400).json({ ok: false, error: 'Azure Region 格式不正确（例如 eastasia、southeastasia、eastus）。' });
+        return;
+      }
+      const ratePct = Math.round((rate - 1) * 100);
+      const rateAttr = ratePct >= 0 ? `+${ratePct}%` : `${ratePct}%`;
+      const lang = getSsmlLangFromVoice(voice);
+      const ssml =
+        `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="${lang}">` +
+        `<voice name="${escapeXmlForSsml(voice)}">` +
+        `<prosody rate="${rateAttr}">${escapeXmlForSsml(text)}</prosody>` +
+        `</voice></speak>`;
+
+      const azureUrl = `https://${region}.tts.speech.microsoft.com/cognitiveservices/v1`;
+      upstream = await fetch(azureUrl, {
+        method: 'POST',
+        headers: {
+          'Ocp-Apim-Subscription-Key': token,
+          'Content-Type': 'application/ssml+xml',
+          'X-Microsoft-OutputFormat': 'audio-24khz-48kbitrate-mono-mp3',
+          'User-Agent': 'FeiRead-Web-TTS/1.0',
+        },
+        body: ssml,
+        signal: controller.signal,
+      });
+    } else {
+      const sfUrl = 'https://api.siliconflow.cn/v1/audio/speech';
+      upstream = await fetch(sfUrl, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+          'User-Agent': 'FeiRead-Web-TTS/1.0',
+        },
+        body: JSON.stringify({
+          model: 'FunAudioLLM/CosyVoice2-0.5B',
+          input: text,
+          voice,
+          response_format: 'mp3',
+          speed: rate,
+        }),
+        signal: controller.signal,
+      });
+    }
+    clearTimeout(timeoutId);
+
+    if (!upstream.ok) {
+      let errMsg = `语音服务返回 HTTP ${upstream.status}`;
+      try {
+        const rawErr = await upstream.text();
+        if (rawErr) {
+          try {
+            const parsed = JSON.parse(rawErr) as {
+              error?: string | { message?: string };
+              message?: string;
+            };
+            if (typeof parsed?.error === 'string' && parsed.error) {
+              errMsg = parsed.error;
+            } else if (parsed?.error && typeof parsed.error === 'object' && parsed.error.message) {
+              errMsg = parsed.error.message;
+            } else if (parsed?.message) {
+              errMsg = parsed.message;
+            }
+          } catch {
+            if (rawErr.length < 240) errMsg = `${errMsg}: ${rawErr.trim()}`;
+          }
+        }
+      } catch {
+        // ignore read error
+      }
+      if (upstream.status === 401 || upstream.status === 403) {
+        errMsg =
+          provider === 'azure'
+            ? 'Azure API Key 或 Region 无效，请检查设置。'
+            : '硅基流动 API Key 无效或无权限，请检查设置。';
+      } else if (upstream.status === 429) {
+        errMsg = '请求过于频繁或免费额度已用完，请稍后重试。';
+      }
+      res.status(200).json({ ok: false, status: upstream.status, error: errMsg });
+      return;
+    }
+
+    const arrayBuf = await upstream.arrayBuffer();
+    if (arrayBuf.byteLength === 0) {
+      res.status(200).json({ ok: false, error: '语音服务返回了空音频。' });
+      return;
+    }
+    if (arrayBuf.byteLength > 8 * 1024 * 1024) {
+      res.status(200).json({ ok: false, error: '返回的音频文件过大。' });
+      return;
+    }
+
+    const audioBase64 = Buffer.from(arrayBuf).toString('base64');
+    res.status(200).json({
+      ok: true,
+      mimeType: 'audio/mpeg',
+      audioBase64,
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : '语音合成失败';
+    res.status(200).json({
+      ok: false,
+      error: message.includes('abort') ? '语音合成超时，请检查网络后重试。' : `语音合成失败：${message}`,
+    });
+  }
+});
+
 app.post('/api/translate/models', async (req, res) => {
   try {
     const payload = (req.body || {}) as { endpoint?: string; token?: string };

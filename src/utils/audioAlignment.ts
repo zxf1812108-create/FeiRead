@@ -1931,6 +1931,57 @@ export interface SentenceStepResult {
   sentenceIndex?: number;
 }
 
+export interface ActiveSubtitleAnchorRange {
+  startOffset: number;
+  endOffset: number;
+  cueIndex: number;
+}
+
+/**
+ * Given exact subtitle/transcription timestamp anchors, find the document character range
+ * currently being spoken at `currentTimeSec` in O(log n). Returns null when fewer than 2
+ * exact timestamp anchors are available.
+ */
+export function getActiveSubtitleAnchorRange(
+  docContent: string,
+  currentTimeSec: number,
+  binding?: AlignmentBindingInput | null
+): ActiveSubtitleAnchorRange | null {
+  const subAnchors = binding?.subtitleAnchors;
+  if (!docContent || !subAnchors || subAnchors.length < 2) return null;
+  const safeNow = Math.max(0, Number.isFinite(currentTimeSec) ? currentTimeSec : 0);
+
+  let lo = 0;
+  let hi = subAnchors.length - 1;
+  let curIdx = 0;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (subAnchors[mid].timeSec <= safeNow + 0.08) {
+      curIdx = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+
+  const maxLen = docContent.length;
+  const rawStart = Math.max(0, Math.min(maxLen, subAnchors[curIdx].charOffset));
+  let rawEnd =
+    curIdx + 1 < subAnchors.length
+      ? Math.max(rawStart, Math.min(maxLen, subAnchors[curIdx + 1].charOffset))
+      : maxLen;
+
+  // Trim trailing whitespace/newlines so highlight ends neatly on the last spoken glyph
+  while (rawEnd > rawStart && /\s/.test(docContent[rawEnd - 1])) {
+    rawEnd--;
+  }
+  // If trimmed range is empty (e.g. duplicate offsets), extend to next sentence-ish boundary
+  if (rawEnd <= rawStart) {
+    rawEnd = Math.min(maxLen, rawStart + 1);
+  }
+  return { startOffset: rawStart, endOffset: rawEnd, cueIndex: curIdx };
+}
+
 /**
  * Compute the start timestamp (seconds) of the sentence currently being spoken at `currentTimeSec`.
  * Never advances forward past `currentTimeSec`.

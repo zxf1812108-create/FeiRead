@@ -11,9 +11,12 @@ import {
   Settings,
   Trash,
   Undo2,
+  Volume2,
 } from 'lucide-react';
+import { useAiTtsPlayer } from './hooks/useAiTtsPlayer';
+import { loadTtsConfig, saveTtsConfig, TtsConfig } from './utils/ttsService';
 import { AudioBindModal } from './components/AudioBindModal';
-import { DocAudioBinding } from './utils/audioAlignment';
+import { DocAudioBinding, getActiveSubtitleAnchorRange } from './utils/audioAlignment';
 import {
   deleteDocAudioBinding,
   getDocAudioBinding,
@@ -398,6 +401,16 @@ export default function App() {
   const [showWhistleButton, setShowWhistleButton] = useState<boolean>(
     () => Boolean(loadReaderSettings().showWhistleButton)
   );
+  const [ttsConfig, setTtsConfig] = useState<TtsConfig>(() => loadTtsConfig());
+  const [pendingEncryptedTts, setPendingEncryptedTts] = useState<
+    | { kind: 'selection'; text: string }
+    | { kind: 'page'; content: string; startOffset: number }
+    | null
+  >(null);
+  const handleChangeTtsConfig = useCallback((next: TtsConfig) => {
+    setTtsConfig(next);
+    saveTtsConfig(next);
+  }, []);
   const allRssFolderIdsRef = useRef<Set<string>>(new Set());
   const customRssFeedsRef = useRef<CustomRssFeed[]>([]);
   const [keepScreenOnMinutes, setKeepScreenOnMinutes] = useState<ReaderKeepScreenOnMinutes>(() =>
@@ -2732,6 +2745,7 @@ export default function App() {
     setOutlineReturnPos(null);
     forceDisableWhistle();
     forceStopAudio();
+    aiTtsStopRef.current();
     setMainView('tree');
     // Defer completed must-read doc cleanup until user opens another doc or leaves app,
     // so they have time to move a finished article to another folder to keep it.
@@ -3019,10 +3033,12 @@ export default function App() {
     audioBinding,
     isAudioPlaying,
     audioBusy,
+    audioCurrentTimeSec,
     handleToggleBoundAudioPlay,
     handleStepAudioSentence,
     handleSeekAudioRelative,
     handleAlignAudioToCurrentPage,
+    handlePlayAudioFromCharOffset,
     handleAudioManualPageDown,
     reloadAudioBinding,
     forceStopAudio,
@@ -3044,6 +3060,131 @@ export default function App() {
       forceDisableWhistle();
     }
   }, [isAudioPlaying, whistleEnabled, forceDisableWhistle]);
+
+  const aiTts = useAiTtsPlayer({
+    config: ttsConfig,
+    onRateChange: (nextRate) => {
+      setTtsConfig((prev) => {
+        const updated = { ...prev, rate: nextRate };
+        saveTtsConfig(updated);
+        return updated;
+      });
+    },
+    onBeforeStart: () => {
+      forceDisableWhistle();
+      forceStopAudio();
+    },
+    onEnsureCharOffsetVisible: (charOffset) => {
+      docViewRef.current?.ensureCharOffsetVisible(charOffset);
+    },
+    onNotify: (msg) => showToast(msg),
+  });
+  const aiTtsStopRef = useRef(aiTts.stop);
+  aiTtsStopRef.current = aiTts.stop;
+
+  useEffect(() => {
+    if (isAudioPlaying && aiTts.isActive) {
+      aiTts.stop();
+    }
+  }, [isAudioPlaying, aiTts.isActive, aiTts.stop]);
+
+  useEffect(() => {
+    if (aiTts.isActive && whistleEnabled) {
+      forceDisableWhistle();
+    }
+  }, [aiTts.isActive, whistleEnabled, forceDisableWhistle]);
+
+  const activeDocIdForTts = mainView === 'doc' && selectedDoc ? selectedDoc.id : null;
+  const prevTtsDocIdRef = useRef<string | null>(activeDocIdForTts);
+  useEffect(() => {
+    if (prevTtsDocIdRef.current !== activeDocIdForTts) {
+      prevTtsDocIdRef.current = activeDocIdForTts;
+      if (aiTts.mode !== null) {
+        aiTts.stop();
+      }
+    }
+  }, [activeDocIdForTts, aiTts.mode, aiTts.stop]);
+
+  const startAiTtsGuarded = useCallback(
+    (
+      target:
+        | { kind: 'selection'; text: string }
+        | { kind: 'page'; content: string; startOffset: number }
+    ) => {
+      if (selectedDoc?.encrypted && ttsConfig.engine !== 'system') {
+        setPendingEncryptedTts(target);
+        return;
+      }
+      if (target.kind === 'selection') {
+        aiTts.startFromText(target.text);
+      } else {
+        aiTts.startFromDoc(target.content, target.startOffset);
+      }
+    },
+    [selectedDoc?.encrypted, ttsConfig.engine, aiTts]
+  );
+
+  const hasExactAudioAnchors = Boolean(
+    audioBinding && (audioBinding.subtitleAnchors?.length ?? 0) >= 2
+  );
+
+  const activeAudioHighlightRange = useMemo<{ start: number; end: number } | null>(() => {
+    if (
+      mainView !== 'doc' ||
+      !selectedDoc?.content ||
+      !audioBinding ||
+      !isAudioPlaying ||
+      (audioBinding.subtitleAnchors?.length ?? 0) < 2
+    ) {
+      return null;
+    }
+    const active = getActiveSubtitleAnchorRange(
+      selectedDoc.content,
+      audioCurrentTimeSec,
+      audioBinding
+    );
+    return active ? { start: active.startOffset, end: active.endOffset } : null;
+  }, [mainView, selectedDoc?.content, audioBinding, isAudioPlaying, audioCurrentTimeSec]);
+
+  const speakSelectionPreferLocalAudio = useCallback(
+    (text: string, startOffset?: number) => {
+      if (hasExactAudioAnchors && typeof startOffset === 'number' && startOffset >= 0) {
+        if (aiTts.isActive) {
+          aiTts.stop();
+        }
+        forceDisableWhistle();
+        void handlePlayAudioFromCharOffset(startOffset);
+        return;
+      }
+      startAiTtsGuarded({ kind: 'selection', text });
+    },
+    [
+      hasExactAudioAnchors,
+      aiTts,
+      forceDisableWhistle,
+      handlePlayAudioFromCharOffset,
+      startAiTtsGuarded,
+    ]
+  );
+
+  const handleToolbarAiTtsClick = () => {
+    if (!selectedDoc) return;
+    const selRange = docViewRef.current?.getActiveSelectionRange() || null;
+    if (selRange && selRange.text) {
+      docViewRef.current?.clearSelectionIfActive();
+      speakSelectionPreferLocalAudio(
+        selRange.text,
+        selRange.startOffset >= 0 ? selRange.startOffset : undefined
+      );
+      return;
+    }
+    const startOffset = docViewRef.current?.getCurrentVisibleCharOffset() ?? 0;
+    startAiTtsGuarded({
+      kind: 'page',
+      content: selectedDoc.content || '',
+      startOffset,
+    });
+  };
 
   const { reconcileDailyPodcastAudio, untrackManagedDailyAudio, syncingDailyAudio } =
     usePodcastManager({
@@ -6695,6 +6836,10 @@ export default function App() {
             }}
             onFetchRemoteBody={() => handleFetchRemoteBody(selectedDoc.id)}
             onReturnToTree={handleExitDocToTree}
+            showSpeakButton={ttsConfig.enabled || hasExactAudioAnchors}
+            onSpeakSelectedText={speakSelectionPreferLocalAudio}
+            activeHighlightRange={aiTts.activeRange ?? activeAudioHighlightRange}
+            followActiveHighlight={ttsConfig.autoTurnPage}
           />
         ) : (
           <MinimalTreeView
@@ -7276,27 +7421,100 @@ export default function App() {
                     对齐
                   </button>
                 </div>
-              ) : showWhistleButton ? (
-                <button
-                  type="button"
-                  disabled={whistleStarting}
-                  onClick={() => void handleToggleWhistlePageTurn()}
-                  aria-label={whistleEnabled ? '关闭口哨翻页' : '开启口哨翻页'}
-                  aria-pressed={whistleEnabled}
-                  title={
-                    whistleEnabled
-                      ? '口哨翻页已开启（点击关闭）'
-                      : '开启口哨翻页（吹一声口哨翻下一页）'
-                  }
-                  className={`w-[44px] sm:w-[48px] h-[46px] inline-flex items-center justify-center rounded-lg transition-colors shrink-0 select-none disabled:opacity-50 cursor-pointer ${
-                    whistleEnabled
-                      ? 'bg-[var(--fei-bg-selected)] border border-transparent eink:border-[var(--fei-border-strong)] text-[var(--fei-text-primary)]'
-                      : 'text-[var(--fei-text-muted)] hover:bg-[var(--fei-bg-hover)]'
-                  }`}
+              ) : aiTts.isActive && !showSyncModal ? (
+                <div
+                  data-ai-tts-bar="true"
+                  className="flex items-center gap-0.5 sm:gap-1 ml-0.5 min-w-0 shrink select-none"
                 >
-                  <Music2 className="w-[20px] h-[20px]" strokeWidth={1.8} />
-                </button>
-              ) : null}
+                  <button
+                    type="button"
+                    onClick={aiTts.togglePlayPause}
+                    aria-label={
+                      aiTts.status === 'loading'
+                        ? '正在合成，点击取消'
+                        : aiTts.status === 'playing'
+                          ? '暂停朗读'
+                          : '继续朗读'
+                    }
+                    className="h-[44px] px-2 sm:px-3 inline-flex items-center justify-center rounded-lg text-[12px] sm:text-[13px] font-medium whitespace-nowrap text-[var(--fei-text-primary)] bg-[var(--fei-bg-selected)] border border-transparent eink:border-[var(--fei-border-strong)] hover:bg-[var(--fei-bg-hover)] transition-colors cursor-pointer"
+                  >
+                    {aiTts.status === 'loading'
+                      ? '缓冲中'
+                      : aiTts.status === 'playing'
+                        ? '暂停'
+                        : '继续'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => aiTts.stepSegment(-1)}
+                    aria-label="上一句"
+                    className="h-[44px] px-2 sm:px-2.5 inline-flex items-center justify-center rounded-lg text-[12px] sm:text-[13px] whitespace-nowrap text-[var(--fei-text-muted)] hover:text-[var(--fei-text-primary)] hover:bg-[var(--fei-bg-hover)] transition-colors cursor-pointer"
+                  >
+                    上句
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => aiTts.stepSegment(1)}
+                    aria-label="下一句"
+                    className="h-[44px] px-2 sm:px-2.5 inline-flex items-center justify-center rounded-lg text-[12px] sm:text-[13px] whitespace-nowrap text-[var(--fei-text-muted)] hover:text-[var(--fei-text-primary)] hover:bg-[var(--fei-bg-hover)] transition-colors cursor-pointer"
+                  >
+                    下句
+                  </button>
+                  <button
+                    type="button"
+                    onClick={aiTts.cycleRate}
+                    aria-label="切换朗读语速"
+                    className="h-[44px] px-2 sm:px-2.5 inline-flex items-center justify-center rounded-lg text-[12px] sm:text-[13px] font-medium tabular-nums whitespace-nowrap text-[var(--fei-text-muted)] hover:text-[var(--fei-text-primary)] hover:bg-[var(--fei-bg-hover)] transition-colors cursor-pointer"
+                  >
+                    {aiTts.activeRate}x
+                  </button>
+                  <button
+                    type="button"
+                    onClick={aiTts.stop}
+                    aria-label="停止朗读"
+                    className="h-[44px] px-2 sm:px-2.5 inline-flex items-center justify-center rounded-lg text-[12px] sm:text-[13px] whitespace-nowrap text-[var(--fei-text-muted)] hover:text-[var(--fei-text-primary)] hover:bg-[var(--fei-bg-hover)] transition-colors cursor-pointer"
+                  >
+                    停止
+                  </button>
+                </div>
+              ) : (
+                <div className="flex items-center gap-0.5 shrink-0">
+                  {ttsConfig.enabled && (
+                    <button
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onTouchStart={(e) => e.stopPropagation()}
+                      onClick={handleToolbarAiTtsClick}
+                      aria-label="AI 朗读（若有选中文字则朗读选中内容，否则从当前页开头朗读）"
+                      title="AI 朗读（选中句子则读选中内容，否则从本页开头朗读）"
+                      className="w-[44px] sm:w-[48px] h-[46px] inline-flex items-center justify-center rounded-lg text-[var(--fei-text-muted)] hover:text-[var(--fei-text-primary)] hover:bg-[var(--fei-bg-hover)] transition-colors shrink-0 select-none cursor-pointer"
+                    >
+                      <Volume2 className="w-[20px] h-[20px]" strokeWidth={1.8} />
+                    </button>
+                  )}
+                  {showWhistleButton && (
+                    <button
+                      type="button"
+                      disabled={whistleStarting}
+                      onClick={() => void handleToggleWhistlePageTurn()}
+                      aria-label={whistleEnabled ? '关闭口哨翻页' : '开启口哨翻页'}
+                      aria-pressed={whistleEnabled}
+                      title={
+                        whistleEnabled
+                          ? '口哨翻页已开启（点击关闭）'
+                          : '开启口哨翻页（吹一声口哨翻下一页）'
+                      }
+                      className={`w-[44px] sm:w-[48px] h-[46px] inline-flex items-center justify-center rounded-lg transition-colors shrink-0 select-none disabled:opacity-50 cursor-pointer ${
+                        whistleEnabled
+                          ? 'bg-[var(--fei-bg-selected)] border border-transparent eink:border-[var(--fei-border-strong)] text-[var(--fei-text-primary)]'
+                          : 'text-[var(--fei-text-muted)] hover:bg-[var(--fei-bg-hover)]'
+                      }`}
+                    >
+                      <Music2 className="w-[20px] h-[20px]" strokeWidth={1.8} />
+                    </button>
+                  )}
+                </div>
+              )}
 
               {/* 最右侧固定：跳转返回按钮（临时） + 自适应精度百分比阅读进度 */}
               <div className="ml-auto flex items-center gap-0 shrink-0">
@@ -7443,6 +7661,11 @@ export default function App() {
           onRequestLanWebDavBatteryUnrestricted={() =>
             void handleRequestLanWebDavBatteryUnrestricted()
           }
+          ttsConfig={ttsConfig}
+          onChangeTtsConfig={handleChangeTtsConfig}
+          onPreviewTts={(cfg) => void aiTts.playSample(cfg)}
+          isTtsPreviewPlaying={aiTts.isActive && showSyncModal}
+          onStopTtsPreview={aiTts.stop}
           dictionaries={mdictDicts}
           activeDictId={activeMdictId}
           onImportDictFiles={handleImportMdictFiles}
@@ -7704,6 +7927,55 @@ export default function App() {
 
       {/* Global Input Long-Press Paste Popover */}
       <InputPastePopover onFeedback={showToast} />
+
+      {/* Encrypted document cloud TTS confirmation */}
+      {pendingEncryptedTts && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="加密文档云端朗读确认"
+          className="fixed inset-0 z-50 bg-black/35 eink:bg-black/20 flex items-center justify-center p-5"
+          onClick={() => setPendingEncryptedTts(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-[320px] rounded-2xl bg-[var(--fei-bg-surface)] border border-[var(--fei-modal-border)] shadow-xl eink:shadow-none p-5 space-y-4"
+          >
+            <div className="space-y-1.5">
+              <h3 className="text-[15px] font-semibold text-[var(--fei-text-primary)]">
+                朗读加密文档
+              </h3>
+              <p className="text-[13px] text-[var(--fei-text-secondary)] leading-relaxed">
+                当前文档已加密，使用「{ttsConfig.engine === 'azure' ? 'Azure F0' : '硅基流动'}」合成语音时，会将待朗读文本发送至对应云端服务。确认继续吗？
+              </p>
+            </div>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setPendingEncryptedTts(null)}
+                className="h-9 px-3.5 rounded-lg border border-[var(--fei-border)] text-[13px] text-[var(--fei-text-secondary)] hover:bg-[var(--fei-bg-hover)] cursor-pointer transition-colors"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const target = pendingEncryptedTts;
+                  setPendingEncryptedTts(null);
+                  if (target.kind === 'selection') {
+                    aiTts.startFromText(target.text);
+                  } else {
+                    aiTts.startFromDoc(target.content, target.startOffset);
+                  }
+                }}
+                className="h-9 px-3.5 rounded-lg bg-[var(--fei-text-primary)] text-[var(--fei-bg)] text-[13px] font-medium hover:opacity-90 cursor-pointer transition-opacity"
+              >
+                继续朗读
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Toast */}
       {toast && (

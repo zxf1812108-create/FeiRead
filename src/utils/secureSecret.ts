@@ -536,6 +536,56 @@ export async function hasStoredTranslateToken(): Promise<boolean> {
   return val.length > 0;
 }
 
+// Hardware-backed / WebCrypto secure storage for AI Read-Aloud (TTS) API keys
+const SECRET_KEY_TTS_AZURE = 'tts_azure_speech_key';
+const SECRET_KEY_TTS_SILICONFLOW = 'tts_siliconflow_key';
+
+export async function getStoredTtsAzureKey(): Promise<string> {
+  const val = await readSecretFromStore(SECRET_KEY_TTS_AZURE);
+  return typeof val === 'string' ? val.trim() : '';
+}
+
+export async function saveStoredTtsAzureKey(key: string): Promise<boolean> {
+  const trimmed = (key || '').trim();
+  if (!trimmed) {
+    await deleteSecretFromStore(SECRET_KEY_TTS_AZURE);
+    return true;
+  }
+  return persistSecretToStore(SECRET_KEY_TTS_AZURE, trimmed);
+}
+
+export async function clearStoredTtsAzureKey(): Promise<void> {
+  await deleteSecretFromStore(SECRET_KEY_TTS_AZURE);
+}
+
+export async function hasStoredTtsAzureKey(): Promise<boolean> {
+  const val = await getStoredTtsAzureKey();
+  return val.length > 0;
+}
+
+export async function getStoredTtsSiliconFlowKey(): Promise<string> {
+  const val = await readSecretFromStore(SECRET_KEY_TTS_SILICONFLOW);
+  return typeof val === 'string' ? val.trim() : '';
+}
+
+export async function saveStoredTtsSiliconFlowKey(key: string): Promise<boolean> {
+  const trimmed = (key || '').trim();
+  if (!trimmed) {
+    await deleteSecretFromStore(SECRET_KEY_TTS_SILICONFLOW);
+    return true;
+  }
+  return persistSecretToStore(SECRET_KEY_TTS_SILICONFLOW, trimmed);
+}
+
+export async function clearStoredTtsSiliconFlowKey(): Promise<void> {
+  await deleteSecretFromStore(SECRET_KEY_TTS_SILICONFLOW);
+}
+
+export async function hasStoredTtsSiliconFlowKey(): Promise<boolean> {
+  const val = await getStoredTtsSiliconFlowKey();
+  return val.length > 0;
+}
+
 /**
  * Non-secret verifier hash (never the encryption password itself) so backups can
  * validate a user's re-entered password after restoring onto a new device.
