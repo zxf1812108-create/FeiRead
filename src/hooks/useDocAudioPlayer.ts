@@ -2,6 +2,7 @@ import { RefObject, useCallback, useEffect, useMemo, useRef, useState } from 're
 import { ArticleDoc } from '../types';
 import { MinimalDocViewHandle } from '../components/MinimalDocView';
 import {
+  audioTimeToCharOffset,
   AudioTrackItem,
   charOffsetToAudioTime,
   DocAudioBinding,
@@ -862,7 +863,11 @@ export function useDocAudioPlayer({
       const pendingCal = pendingAlignCalRef.current;
       if (pendingCal) {
         const nowMs = Date.now();
-        if (pendingCal.docId !== curDoc.id || nowMs - pendingCal.alignedAtMs > 90_000) {
+        if (
+          (latestBinding.subtitleAnchors?.length ?? 0) >= 2 ||
+          pendingCal.docId !== curDoc.id ||
+          nowMs - pendingCal.alignedAtMs > 90_000
+        ) {
           pendingAlignCalRef.current = null;
         } else if (ev.isPlaying && pendingCal.adjusted && nowMs - pendingCal.lastAdjustedAtMs >= 6000) {
           const progressed = virtualSec - pendingCal.settledVirtualSec;
@@ -1035,16 +1040,53 @@ export function useDocAudioPlayer({
             ? durationSec
             : latestBinding.durationSec || 0;
       const baseVirtual = Math.max(0, loaded.virtualTimeSec);
-      const resumeVirtual =
+      let targetVirtual =
         effectiveDur > 0 && baseVirtual >= effectiveDur - 0.5
           ? 0
           : Math.max(0, baseVirtual - 2);
+      let startedFromCurrentPage = false;
 
-      await seekOrPlayVirtualPosition(latestBinding, resumeVirtual, true);
+      // If the user paused earlier, turned to a different page, and tapped play,
+      // start directly from the current visible page instead of yanking back to the old position.
+      if (effectiveDur > 0 && curDoc.content) {
+        const visibleRange = docViewRef.current?.getVisibleCharOffsetRange();
+        if (visibleRange) {
+          const pausedOffset = audioTimeToCharOffset(
+            curDoc.content,
+            baseVirtual,
+            effectiveDur,
+            latestBinding
+          );
+          const nearTopStart = baseVirtual < 2 && visibleRange.start < 120;
+          const isPausedOnVisiblePage =
+            nearTopStart ||
+            (pausedOffset >= visibleRange.start - 40 && pausedOffset <= visibleRange.end + 40);
+          if (!isPausedOnVisiblePage) {
+            const alignedOffset = resolveAlignTargetCharOffset(
+              curDoc.content,
+              visibleRange.start,
+              visibleRange.end
+            );
+            const pageStartSec = charOffsetToAudioTime(
+              curDoc.content,
+              alignedOffset,
+              effectiveDur,
+              latestBinding
+            );
+            targetVirtual = Math.max(0, Math.min(Math.max(0, effectiveDur - 0.5), pageStartSec));
+            startedFromCurrentPage = true;
+          }
+        }
+      }
+
+      const ok = await seekOrPlayVirtualPosition(latestBinding, targetVirtual, true);
+      if (ok && startedFromCurrentPage) {
+        onToastRef.current('已从本页开始播放');
+      }
     } finally {
       setAudioBusy(false);
     }
-  }, [durationSec, ensureActiveTrackLoaded, pausePlayback, seekOrPlayVirtualPosition]);
+  }, [docViewRef, durationSec, ensureActiveTrackLoaded, pausePlayback, seekOrPlayVirtualPosition]);
 
   /**
    * Bottom toolbar Play button (single click):
@@ -1223,15 +1265,19 @@ export function useDocAudioPlayer({
       const ok = await seekOrPlayVirtualPosition(latestBinding, targetSec, true);
       if (ok) {
         resumedSuccessfully = true;
-        pendingAlignCalRef.current = {
-          docId: curDoc.id,
-          charOffset: alignedOffset,
-          initialTargetSec: targetSec,
-          alignedAtMs: Date.now(),
-          adjusted: false,
-          lastAdjustedAtMs: 0,
-          settledVirtualSec: targetSec,
-        };
+        if ((latestBinding.subtitleAnchors?.length ?? 0) < 2) {
+          pendingAlignCalRef.current = {
+            docId: curDoc.id,
+            charOffset: alignedOffset,
+            initialTargetSec: targetSec,
+            alignedAtMs: Date.now(),
+            adjusted: false,
+            lastAdjustedAtMs: 0,
+            settledVirtualSec: targetSec,
+          };
+        } else {
+          pendingAlignCalRef.current = null;
+        }
         onToastRef.current('已对齐到本页');
       }
     } finally {
@@ -1549,6 +1595,8 @@ export function useDocAudioPlayer({
       const curDoc = docRef.current;
       const curBinding = bindingRef.current;
       if (!curDoc || !curBinding || !curDoc.content) return;
+      // Do not record page-turn calibration anchors on documents with exact subtitle timestamps
+      if ((curBinding.subtitleAnchors?.length ?? 0) >= 2) return;
 
       const snap = audioPlayerController.getSnapshot();
       if (snap.docId !== curDoc.id) return;

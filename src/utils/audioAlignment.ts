@@ -1263,18 +1263,24 @@ function buildEffectivePoints(
     }
   }
 
+  const hasExactSubAnchors = Boolean(
+    binding?.subtitleAnchors && binding.subtitleAnchors.length >= 2
+  );
+
   if (binding?.subtitleAnchors && binding.subtitleAnchors.length > 0) {
     for (const a of binding.subtitleAnchors) {
       if (!Number.isFinite(a.charOffset) || !Number.isFinite(a.timeSec)) continue;
       rawAnchors.push({
         weight: charOffsetToSpokenWeight(profile, a.charOffset),
         timeSec: Math.max(0, safeDuration > 0 ? Math.min(safeDuration, a.timeSec) : a.timeSec),
-        priority: 2,
+        priority: 4,
       });
     }
   }
 
-  if (binding?.calibrationAnchors && binding.calibrationAnchors.length > 0) {
+  // Exact subtitle/transcription timestamps are ground truth; ignore manual calibration anchors
+  // when they exist so manual page turns cannot pollute alignment.
+  if (!hasExactSubAnchors && binding?.calibrationAnchors && binding.calibrationAnchors.length > 0) {
     for (const a of binding.calibrationAnchors) {
       if (!Number.isFinite(a.charOffset) || !Number.isFinite(a.timeSec)) continue;
       rawAnchors.push({
@@ -1979,7 +1985,106 @@ export function getActiveSubtitleAnchorRange(
   if (rawEnd <= rawStart) {
     rawEnd = Math.min(maxLen, rawStart + 1);
   }
-  return { startOffset: rawStart, endOffset: rawEnd, cueIndex: curIdx };
+  const isSentenceTerminatorAt = (text: string, idx: number): boolean => {
+    const ch = text[idx];
+    if (ch === '。' || ch === '！' || ch === '？' || ch === '…') return true;
+    if (ch === '!' || ch === '?') return true;
+    if (ch === '.') {
+      const prev = idx > 0 ? text[idx - 1] : '';
+      const next = idx + 1 < text.length ? text[idx + 1] : '';
+      // Skip decimals (e.g. 3.14) and ellipses middle dots
+      if (/\d/.test(prev) && /\d/.test(next)) return false;
+      if (next === '.') return false;
+      // Treat as sentence end when followed by whitespace, EOF, newline, or closing quote/bracket
+      if (!next || /[\s"'”’」』）)]/.test(next)) return true;
+    }
+    return false;
+  };
+
+  const isClosingPunct = (ch: string): boolean => /["'”’」』）)]/.test(ch);
+
+  const expandToSentenceBounds = (
+    text: string,
+    segStart: number,
+    segEnd: number
+  ): { start: number; end: number } => {
+    const len = text.length;
+    const maxExpand = 180;
+    let start = segStart;
+    let end = segEnd;
+
+    // Pick a representative anchor inside the active cue (first non-whitespace char)
+    while (start < end && /\s/.test(text[start])) start++;
+    if (start >= len) return { start: segStart, end: segEnd };
+
+    // Expand backward to the start of the enclosing sentence (never crossing paragraph newline)
+    let b = start;
+    let bSteps = 0;
+    while (b > 0 && bSteps < maxExpand) {
+      const prevCh = text[b - 1];
+      if (prevCh === '\n' || prevCh === '\r') break;
+      // Check if previous non-closing char is a sentence terminator
+      if (isSentenceTerminatorAt(text, b - 1)) {
+        break;
+      }
+      if (isClosingPunct(prevCh) && b >= 2 && isSentenceTerminatorAt(text, b - 2)) {
+        break;
+      }
+      b--;
+      bSteps++;
+    }
+    // Skip leading whitespace/closing punctuation left behind after previous sentence's terminator
+    while (b < start && (/\s/.test(text[b]) || (b > 0 && isClosingPunct(text[b]) && isSentenceTerminatorAt(text, b - 1)))) {
+      b++;
+    }
+
+    // Expand forward from the start/middle of the cue to the end of its sentence
+    // (if the cue already contains a sentence terminator, stop cleanly at the cue's last sentence end)
+    let f = Math.max(start, segEnd - 1);
+    while (f > start && /\s/.test(text[f])) f--;
+    if (!isSentenceTerminatorAt(text, f) && !(f > 0 && isClosingPunct(text[f]) && isSentenceTerminatorAt(text, f - 1))) {
+      let cursor = f + 1;
+      let fSteps = 0;
+      while (cursor < len && fSteps < maxExpand) {
+        const ch = text[cursor];
+        if (ch === '\n' || ch === '\r') break;
+        if (isSentenceTerminatorAt(text, cursor)) {
+          f = cursor;
+          while (f + 1 < len && isClosingPunct(text[f + 1])) {
+            f++;
+          }
+          break;
+        }
+        cursor++;
+        fSteps++;
+      }
+      if (fSteps >= maxExpand) {
+        // Fallback: avoid lighting up a huge unpunctuated block
+        f = Math.max(start, segEnd - 1);
+      }
+    } else if (isSentenceTerminatorAt(text, f)) {
+      while (f + 1 < len && isClosingPunct(text[f + 1])) {
+        f++;
+      }
+    }
+
+    let finalStart = b;
+    let finalEnd = Math.min(len, f + 1);
+    // Final sanity cap for extremely long unpunctuated spans
+    if (finalEnd - finalStart > 340) {
+      finalStart = segStart;
+      finalEnd = segEnd;
+    }
+    while (finalStart < finalEnd && /\s/.test(text[finalStart])) finalStart++;
+    while (finalEnd > finalStart && /\s/.test(text[finalEnd - 1])) finalEnd--;
+    if (finalEnd <= finalStart) {
+      return { start: segStart, end: segEnd };
+    }
+    return { start: finalStart, end: finalEnd };
+  };
+
+  const expanded = expandToSentenceBounds(docContent, rawStart, rawEnd);
+  return { startOffset: expanded.start, endOffset: expanded.end, cueIndex: curIdx };
 }
 
 /**

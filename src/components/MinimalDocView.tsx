@@ -9,7 +9,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { CloudDownload, Copy, Languages, Volume2, Wifi } from 'lucide-react';
+import { CloudDownload, Copy, Languages, Play, Volume2, Wifi } from 'lucide-react';
 import { ArticleDoc, ReadingNote } from '../types';
 import { extractLookupWord } from '../utils/mdict';
 import { extractNoteAnchorText, getActiveNotes } from '../utils/notes';
@@ -135,6 +135,7 @@ interface MinimalDocViewProps {
   onFetchRemoteBody: () => Promise<void>;
   onReturnToTree: () => void;
   showSpeakButton?: boolean;
+  speakButtonLabel?: string;
   onSpeakSelectedText?: (text: string, startOffset?: number) => void;
   activeHighlightRange?: { start: number; end: number } | null;
   followActiveHighlight?: boolean;
@@ -818,6 +819,7 @@ export const MinimalDocView = forwardRef<MinimalDocViewHandle, MinimalDocViewPro
       onFetchRemoteBody,
       onReturnToTree,
       showSpeakButton = false,
+      speakButtonLabel = '朗读',
       onSpeakSelectedText,
       activeHighlightRange = null,
       followActiveHighlight = true,
@@ -5283,11 +5285,15 @@ export const MinimalDocView = forwardRef<MinimalDocViewHandle, MinimalDocViewPro
                     e.stopPropagation();
                   }}
                   onClick={handleSpeakPopoverClick}
-                  aria-label="朗读选中内容"
+                  aria-label={speakButtonLabel === '播放' ? '从此处播放音频' : '朗读选中内容'}
                   className="rounded-[7px] px-3 py-2 inline-flex items-center gap-1.5 text-[13px] font-medium leading-none text-[var(--fei-selbar-text)] hover:bg-black/5 dark:hover:bg-white/10 active:bg-black/10 dark:active:bg-white/15 eink:hover:bg-transparent eink:active:bg-transparent eink:[-webkit-tap-highlight-color:transparent] transition-colors eink:transition-none whitespace-nowrap select-none cursor-pointer"
                 >
-                  <Volume2 className="w-3.5 h-3.5 shrink-0 opacity-80 eink:opacity-100" strokeWidth={1.9} />
-                  <span>朗读</span>
+                  {speakButtonLabel === '播放' ? (
+                    <Play className="w-3.5 h-3.5 shrink-0 opacity-80 eink:opacity-100" strokeWidth={1.9} />
+                  ) : (
+                    <Volume2 className="w-3.5 h-3.5 shrink-0 opacity-80 eink:opacity-100" strokeWidth={1.9} />
+                  )}
+                  <span>{speakButtonLabel}</span>
                 </button>
               </>
             )}

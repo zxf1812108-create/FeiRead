@@ -6836,7 +6836,8 @@ export default function App() {
             }}
             onFetchRemoteBody={() => handleFetchRemoteBody(selectedDoc.id)}
             onReturnToTree={handleExitDocToTree}
-            showSpeakButton={ttsConfig.enabled || hasExactAudioAnchors}
+            showSpeakButton={(ttsConfig.enabled && !audioBinding) || hasExactAudioAnchors}
+            speakButtonLabel={hasExactAudioAnchors ? '播放' : '朗读'}
             onSpeakSelectedText={speakSelectionPreferLocalAudio}
             activeHighlightRange={aiTts.activeRange ?? activeAudioHighlightRange}
             followActiveHighlight={ttsConfig.autoTurnPage}
@@ -7410,16 +7411,18 @@ export default function App() {
                   >
                     +30s
                   </button>
-                  <button
-                    type="button"
-                    disabled={audioBusy}
-                    onClick={() => void handleAlignAudioToCurrentPage()}
-                    aria-label="将音频对齐到当前页面开头"
-                    title="对齐到当前页面开头"
-                    className="h-[44px] px-2 sm:px-3 inline-flex items-center justify-center rounded-lg text-[12px] sm:text-[13px] whitespace-nowrap text-[var(--fei-text-muted)] hover:text-[var(--fei-text-primary)] hover:bg-[var(--fei-bg-hover)] disabled:opacity-40 transition-colors cursor-pointer"
-                  >
-                    对齐
-                  </button>
+                  {!hasExactAudioAnchors && (
+                    <button
+                      type="button"
+                      disabled={audioBusy}
+                      onClick={() => void handleAlignAudioToCurrentPage()}
+                      aria-label="将音频对齐到当前页面开头"
+                      title="对齐到当前页面开头"
+                      className="h-[44px] px-2 sm:px-3 inline-flex items-center justify-center rounded-lg text-[12px] sm:text-[13px] whitespace-nowrap text-[var(--fei-text-muted)] hover:text-[var(--fei-text-primary)] hover:bg-[var(--fei-bg-hover)] disabled:opacity-40 transition-colors cursor-pointer"
+                    >
+                      对齐
+                    </button>
+                  )}
                 </div>
               ) : aiTts.isActive && !showSyncModal ? (
                 <div
@@ -7479,7 +7482,7 @@ export default function App() {
                 </div>
               ) : (
                 <div className="flex items-center gap-0.5 shrink-0">
-                  {ttsConfig.enabled && (
+                  {ttsConfig.enabled && !audioBinding && (
                     <button
                       type="button"
                       onMouseDown={(e) => e.preventDefault()}
@@ -7489,7 +7492,15 @@ export default function App() {
                       title="AI 朗读（选中句子则读选中内容，否则从本页开头朗读）"
                       className="w-[44px] sm:w-[48px] h-[46px] inline-flex items-center justify-center rounded-lg text-[var(--fei-text-muted)] hover:text-[var(--fei-text-primary)] hover:bg-[var(--fei-bg-hover)] transition-colors shrink-0 select-none cursor-pointer"
                     >
-                      <Volume2 className="w-[20px] h-[20px]" strokeWidth={1.8} />
+                      <span className="relative inline-flex items-center justify-center w-[26px] h-[24px]">
+                        <Volume2 className="w-[19px] h-[19px] -translate-x-[2px] translate-y-[1px]" strokeWidth={1.8} />
+                        <span
+                          aria-hidden="true"
+                          className="absolute -top-[1px] -right-[5px] px-[2px] py-[0.5px] rounded-[2.5px] bg-[var(--fei-bg)] border border-current text-[7.5px] font-bold leading-none tracking-tight text-current eink:border-[var(--fei-text-primary)] eink:text-[var(--fei-text-primary)]"
+                        >
+                          AI
+                        </span>
+                      </span>
                     </button>
                   )}
                   {showWhistleButton && (
