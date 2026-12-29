@@ -11,6 +11,7 @@ import {
   isSupportedAudioFileName,
   sortAudioTracksNaturally,
 } from '../utils/audioAlignment';
+import { AI_ALIGN_SUBTITLE_LABEL } from '../utils/aiAudioAlign';
 import {
   isNativeAudioAvailable,
   pickNativeAudioFile,
@@ -433,16 +434,25 @@ export const AudioBindModal: React.FC<AudioBindModalProps> = ({
     }
   };
 
+  const isAiAligned = Boolean(
+    binding &&
+      binding.subtitleFileName === AI_ALIGN_SUBTITLE_LABEL &&
+      (binding.subtitleAnchors?.length ?? 0) >= 2
+  );
+
   const handleClearCalibration = async () => {
     if (!binding) return;
     setErrorMsg(null);
     const next: DocAudioBinding = {
       ...binding,
       calibrationAnchors: [],
+      ...(isAiAligned
+        ? { subtitleAnchors: undefined, subtitleFileName: undefined }
+        : {}),
       updatedAt: Date.now(),
     };
     await onSaveBinding(next, false);
-    setStatusNote('已重置校准记录');
+    setStatusNote(isAiAligned ? '已重置 AI 对齐，恢复普通播放模式' : '已重置对齐记录');
   };
 
   const primaryBtnCls =
@@ -700,14 +710,16 @@ export const AudioBindModal: React.FC<AudioBindModalProps> = ({
               {/* Subtle muted text utilities: Reset Calibration / Unbind */}
               {!confirmUnbind ? (
                 <div className="pt-0.5 flex items-center justify-center gap-4 text-[11.5px] text-[var(--fei-text-muted)]">
-                  {binding.calibrationAnchors.length > 0 && (
+                  {(binding.calibrationAnchors.length > 0 || isAiAligned) && (
                     <button
                       type="button"
                       disabled={working}
                       onClick={() => void handleClearCalibration()}
                       className="hover:text-[var(--fei-text-primary)] transition-colors cursor-pointer"
                     >
-                      重置校准 ({binding.calibrationAnchors.length})
+                      {isAiAligned
+                        ? `重置对齐 (AI)`
+                        : `重置对齐 (${binding.calibrationAnchors.length})`}
                     </button>
                   )}
                   <button

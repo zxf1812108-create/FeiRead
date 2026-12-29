@@ -24,7 +24,7 @@ import {
 } from 'lucide-react';
 import { LocalBackupSection } from './LocalBackupSection';
 import { TtsSettingsSection } from './TtsSettingsSection';
-import { TtsConfig } from '../utils/ttsService';
+import { PlaybackHighlightStyle, TtsConfig } from '../utils/ttsService';
 import {
   ApplyRestoreResult,
   LocalBackupSnapshotMeta,
@@ -120,6 +120,8 @@ interface SyncModalProps {
   onChangeWhistleSensitivity: (sensitivity: WhistleSensitivity) => void;
   keepScreenOnMinutes: ReaderKeepScreenOnMinutes;
   onChangeKeepScreenOnMinutes: (minutes: ReaderKeepScreenOnMinutes) => void;
+  playbackHighlightStyle: PlaybackHighlightStyle;
+  onChangePlaybackHighlightStyle: (style: PlaybackHighlightStyle) => void;
   config: WebDavConfig;
   storageFolderPath: string;
   onChangeStorageFolder: () => void;
@@ -242,6 +244,8 @@ export const SyncModal: React.FC<SyncModalProps> = ({
   onChangeWhistleSensitivity,
   keepScreenOnMinutes,
   onChangeKeepScreenOnMinutes,
+  playbackHighlightStyle,
+  onChangePlaybackHighlightStyle,
   config,
   storageFolderPath,
   onChangeStorageFolder,
@@ -1558,6 +1562,49 @@ export const SyncModal: React.FC<SyncModalProps> = ({
                       </button>
                     );
                   })}
+                </div>
+              </section>
+
+              <section className="space-y-2">
+                <h3 className="px-0.5 text-[13.5px] font-medium text-[var(--fei-text-primary)]">
+                  播放标记
+                </h3>
+
+                <div className="rounded-xl bg-[var(--fei-bg-subtle)] border border-[var(--fei-border)] p-2.5 space-y-2">
+                  <div
+                    role="radiogroup"
+                    aria-label="播放标记方式"
+                    className="rounded-lg bg-[var(--fei-bg-surface)]/70 dark:bg-black/20 eink:bg-white border border-[var(--fei-border)] p-0.5 grid grid-cols-3 gap-0.5"
+                  >
+                    {(
+                      [
+                        { id: 'highlight', label: '整句高亮' },
+                        { id: 'bar', label: '左侧竖条' },
+                        { id: 'none', label: '无' },
+                      ] as const
+                    ).map(({ id, label }) => {
+                      const isSelected = playbackHighlightStyle === id;
+                      return (
+                        <button
+                          key={id}
+                          type="button"
+                          role="radio"
+                          aria-checked={isSelected}
+                          onClick={() => onChangePlaybackHighlightStyle(id)}
+                          className={`h-7 rounded-md text-[12px] border transition-colors cursor-pointer select-none ${
+                            isSelected
+                              ? 'bg-[var(--fei-bg-surface)] dark:bg-[var(--fei-bg-selected)] eink:bg-[var(--fei-bg-selected)] border-[var(--fei-border)] dark:border-[var(--fei-border-strong)] eink:border-[var(--fei-border-strong)] text-[var(--fei-text-primary)] font-medium shadow-[0_1px_2px_rgba(0,0,0,0.05)] dark:shadow-none eink:shadow-none'
+                              : 'border-transparent text-[var(--fei-text-muted)] hover:text-[var(--fei-text-primary)]'
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <p className="px-0.5 text-[11.5px] leading-relaxed text-[var(--fei-text-muted)]">
+                    同时适用于精确时间戳音频与 AI 朗读；选「无」仍保持自动翻页
+                  </p>
                 </div>
               </section>
 

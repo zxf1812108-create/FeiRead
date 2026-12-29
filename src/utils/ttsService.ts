@@ -81,6 +81,29 @@ export const DEFAULT_TTS_CONFIG: TtsConfig = {
 
 const TTS_CONFIG_STORAGE_KEY = 'feiread_tts_config_v1';
 
+export type PlaybackHighlightStyle = 'highlight' | 'bar' | 'none';
+const PLAYBACK_HIGHLIGHT_STYLE_KEY = 'feiread_playback_highlight_style_v1';
+
+export function loadPlaybackHighlightStyle(): PlaybackHighlightStyle {
+  try {
+    const raw = localStorage.getItem(PLAYBACK_HIGHLIGHT_STYLE_KEY);
+    if (raw === 'highlight' || raw === 'bar' || raw === 'none') {
+      return raw;
+    }
+  } catch {
+    // ignore
+  }
+  return 'highlight';
+}
+
+export function savePlaybackHighlightStyle(style: PlaybackHighlightStyle): void {
+  try {
+    localStorage.setItem(PLAYBACK_HIGHLIGHT_STYLE_KEY, style);
+  } catch {
+    // ignore
+  }
+}
+
 export function loadTtsConfig(): TtsConfig {
   try {
     const raw = localStorage.getItem(TTS_CONFIG_STORAGE_KEY);

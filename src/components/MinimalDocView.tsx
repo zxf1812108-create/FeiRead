@@ -19,6 +19,7 @@ import { DocImagePreviewModal } from './DocImagePreviewModal';
 import { DocOutlineModal } from './DocOutlineModal';
 import { TranslatePopover } from './TranslatePopover';
 import { BlockNode, formatBytes, parseDocumentBlocks, TocItem } from '../utils/textParser';
+import { PlaybackHighlightStyle } from '../utils/ttsService';
 import { StorageDirectoryConfig } from '../utils/storage';
 import {
   extractExactVisualLineText,
@@ -138,6 +139,7 @@ interface MinimalDocViewProps {
   speakButtonLabel?: string;
   onSpeakSelectedText?: (text: string, startOffset?: number) => void;
   activeHighlightRange?: { start: number; end: number } | null;
+  highlightStyle?: PlaybackHighlightStyle;
   followActiveHighlight?: boolean;
   forceFollowNonce?: number;
   onUserViewportNavigated?: (payload: {
@@ -828,6 +830,7 @@ export const MinimalDocView = forwardRef<MinimalDocViewHandle, MinimalDocViewPro
       speakButtonLabel = '朗读',
       onSpeakSelectedText,
       activeHighlightRange = null,
+      highlightStyle = 'highlight',
       followActiveHighlight = true,
       forceFollowNonce = 0,
       onUserViewportNavigated,
@@ -5096,7 +5099,7 @@ export const MinimalDocView = forwardRef<MinimalDocViewHandle, MinimalDocViewPro
                   useWebCustomTouchSelection ? 'select-none' : ''
                 }`}
               >
-                {highlightBoxes.length > 0 && (
+                {highlightBoxes.length > 0 && highlightStyle === 'highlight' && (
                   <div aria-hidden="true" className="pointer-events-none absolute inset-0 z-[1]">
                     {highlightBoxes.map((b, idx) => (
                       <span
@@ -5110,6 +5113,31 @@ export const MinimalDocView = forwardRef<MinimalDocViewHandle, MinimalDocViewPro
                         className="absolute rounded-[3px] bg-[var(--fei-text-primary)]/[0.09] eink:bg-transparent eink:rounded-none eink:border-b-[1.5px] eink:border-[var(--fei-text-primary)]"
                       />
                     ))}
+                  </div>
+                )}
+                {highlightBoxes.length > 0 && highlightStyle === 'bar' && (
+                  <div aria-hidden="true" className="pointer-events-none absolute inset-0 z-[1]">
+                    {highlightBoxes.map((b, idx) => {
+                      const barTop = Math.round(b.top + 3);
+                      const barHeight = Math.max(10, Math.round(b.height - 6));
+                      const hasBookmarkOnLine = marginMarkers.some(
+                        (m) => m.top < barTop + barHeight && m.top + m.height > barTop
+                      );
+                      return (
+                        <span
+                          key={idx}
+                          style={{
+                            top: `${barTop}px`,
+                            height: `${barHeight}px`,
+                          }}
+                          className={`absolute w-[2px] rounded-full eink:rounded-none bg-[var(--fei-text-muted)]/80 eink:bg-[var(--fei-text-primary)] ${
+                            hasBookmarkOnLine
+                              ? '-left-[4px] sm:-left-[5px]'
+                              : '-left-[11px] sm:-left-[12px]'
+                          }`}
+                        />
+                      );
+                    })}
                   </div>
                 )}
                 {webCustomSelection && webCustomSelection.rects.length > 0 && (

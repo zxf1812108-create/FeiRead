@@ -13,9 +13,21 @@ import {
   Undo2,
 } from 'lucide-react';
 import { useAiTtsPlayer } from './hooks/useAiTtsPlayer';
-import { loadTtsConfig, saveTtsConfig, TtsConfig } from './utils/ttsService';
+import {
+  loadPlaybackHighlightStyle,
+  loadTtsConfig,
+  PlaybackHighlightStyle,
+  savePlaybackHighlightStyle,
+  saveTtsConfig,
+  TtsConfig,
+} from './utils/ttsService';
 import { AudioBindModal } from './components/AudioBindModal';
-import { DocAudioBinding, getActiveSubtitleAnchorRange } from './utils/audioAlignment';
+import {
+  DocAudioBinding,
+  formatAudioTime,
+  getActiveSubtitleAnchorRange,
+} from './utils/audioAlignment';
+import { ASR_PRESETS, loadAsrConfig } from './utils/audioTranscription';
 import {
   deleteDocAudioBinding,
   getDocAudioBinding,
@@ -401,6 +413,13 @@ export default function App() {
     () => Boolean(loadReaderSettings().showWhistleButton)
   );
   const [ttsConfig, setTtsConfig] = useState<TtsConfig>(() => loadTtsConfig());
+  const [playbackHighlightStyle, setPlaybackHighlightStyle] = useState<PlaybackHighlightStyle>(
+    () => loadPlaybackHighlightStyle()
+  );
+  const handleChangePlaybackHighlightStyle = useCallback((next: PlaybackHighlightStyle) => {
+    setPlaybackHighlightStyle(next);
+    savePlaybackHighlightStyle(next);
+  }, []);
   const [pendingEncryptedTts, setPendingEncryptedTts] = useState<
     | { kind: 'selection'; text: string }
     | { kind: 'page'; content: string; startOffset: number }
@@ -3033,11 +3052,19 @@ export default function App() {
     isAudioPlaying,
     audioBusy,
     audioCurrentTimeSec,
+    audioDurationSec,
     seekFollowNonce,
+    aiAlignModalOpen,
+    aiAlignRunning,
+    aiAlignProgressText,
+    aiAlignError,
     handleToggleBoundAudioPlay,
     handleStepAudioSentence,
     handleSeekAudioRelative,
     handleAlignAudioToCurrentPage,
+    handleAlignAudioLongPress,
+    handleConfirmAiAlign,
+    handleCancelAiAlign,
     handlePlayAudioFromCharOffset,
     handleAudioManualPageDown,
     handleUserViewportNavigated,
@@ -3082,6 +3109,16 @@ export default function App() {
   });
   const aiTtsStopRef = useRef(aiTts.stop);
   aiTtsStopRef.current = aiTts.stop;
+  const alignLongPressTimerRef = useRef<number | null>(null);
+  const alignLongPressFiredRef = useRef(false);
+  useEffect(() => {
+    return () => {
+      if (alignLongPressTimerRef.current !== null) {
+        window.clearTimeout(alignLongPressTimerRef.current);
+        alignLongPressTimerRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (isAudioPlaying && aiTts.isActive) {
@@ -6841,6 +6878,7 @@ export default function App() {
             speakButtonLabel={hasExactAudioAnchors ? '播放' : '朗读'}
             onSpeakSelectedText={speakSelectionPreferLocalAudio}
             activeHighlightRange={aiTts.activeRange ?? activeAudioHighlightRange}
+            highlightStyle={playbackHighlightStyle}
             followActiveHighlight={hasExactAudioAnchors ? true : ttsConfig.autoTurnPage}
             forceFollowNonce={seekFollowNonce}
             onUserViewportNavigated={handleUserViewportNavigated}
@@ -7418,10 +7456,50 @@ export default function App() {
                     <button
                       type="button"
                       disabled={audioBusy}
-                      onClick={() => void handleAlignAudioToCurrentPage()}
-                      aria-label="将音频对齐到当前页面开头"
-                      title="对齐到当前页面开头"
-                      className="h-[44px] px-2 sm:px-3 inline-flex items-center justify-center rounded-lg text-[12px] sm:text-[13px] whitespace-nowrap text-[var(--fei-text-muted)] hover:text-[var(--fei-text-primary)] hover:bg-[var(--fei-bg-hover)] disabled:opacity-40 transition-colors cursor-pointer"
+                      onPointerDown={(e) => {
+                        if (e.button !== 0 || audioBusy) return;
+                        alignLongPressFiredRef.current = false;
+                        if (alignLongPressTimerRef.current !== null) {
+                          window.clearTimeout(alignLongPressTimerRef.current);
+                        }
+                        alignLongPressTimerRef.current = window.setTimeout(() => {
+                          alignLongPressTimerRef.current = null;
+                          alignLongPressFiredRef.current = true;
+                          handleAlignAudioLongPress();
+                        }, 520);
+                      }}
+                      onPointerUp={() => {
+                        if (alignLongPressTimerRef.current !== null) {
+                          window.clearTimeout(alignLongPressTimerRef.current);
+                          alignLongPressTimerRef.current = null;
+                        }
+                      }}
+                      onPointerLeave={() => {
+                        if (alignLongPressTimerRef.current !== null) {
+                          window.clearTimeout(alignLongPressTimerRef.current);
+                          alignLongPressTimerRef.current = null;
+                        }
+                      }}
+                      onPointerCancel={() => {
+                        if (alignLongPressTimerRef.current !== null) {
+                          window.clearTimeout(alignLongPressTimerRef.current);
+                          alignLongPressTimerRef.current = null;
+                        }
+                      }}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                      }}
+                      onClick={() => {
+                        if (alignLongPressFiredRef.current) {
+                          alignLongPressFiredRef.current = false;
+                          return;
+                        }
+                        void handleAlignAudioToCurrentPage();
+                      }}
+                      aria-label="单击将音频对齐到当前页面开头，长按启动 AI 精确对齐"
+                      title="单击对齐本页，长按 AI 精确对齐"
+                      className="h-[44px] px-2 sm:px-3 inline-flex items-center justify-center rounded-lg text-[12px] sm:text-[13px] whitespace-nowrap text-[var(--fei-text-muted)] hover:text-[var(--fei-text-primary)] hover:bg-[var(--fei-bg-hover)] disabled:opacity-40 transition-colors cursor-pointer touch-none select-none"
                     >
                       对齐
                     </button>
@@ -7643,6 +7721,8 @@ export default function App() {
           onChangeWhistleSensitivity={handleChangeWhistleSensitivity}
           keepScreenOnMinutes={keepScreenOnMinutes}
           onChangeKeepScreenOnMinutes={handleChangeKeepScreenOnMinutes}
+          playbackHighlightStyle={playbackHighlightStyle}
+          onChangePlaybackHighlightStyle={handleChangePlaybackHighlightStyle}
           config={webDavConfig}
           storageFolderPath={storageDir.folderPath}
           onChangeStorageFolder={() => {
@@ -7982,6 +8062,99 @@ export default function App() {
           </div>
         </div>
       )}
+
+      {/* AI Audio Alignment Confirmation & Progress Modal */}
+      {aiAlignModalOpen && audioBinding && (() => {
+        const asrCfg = loadAsrConfig();
+        const preset = ASR_PRESETS[asrCfg.preset];
+        const dur = audioDurationSec > 0 ? audioDurationSec : audioBinding.durationSec || 0;
+        const needsSettingsRedirect = Boolean(
+          aiAlignError && (aiAlignError.includes('设置') || aiAlignError.includes('API Key'))
+        );
+        return (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="AI 精确对齐"
+            className="fixed inset-0 z-50 bg-black/35 eink:bg-black/20 flex items-center justify-center p-5"
+            onClick={() => {
+              if (!aiAlignRunning) {
+                handleCancelAiAlign();
+              }
+            }}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-[330px] rounded-2xl bg-[var(--fei-bg-surface)] border border-[var(--fei-modal-border)] shadow-xl eink:shadow-none p-5 space-y-4"
+            >
+              <div className="space-y-1.5">
+                <h3 className="text-[15px] font-semibold text-[var(--fei-text-primary)]">
+                  AI 精确对齐
+                </h3>
+                {!aiAlignRunning && !aiAlignError && (
+                  <p className="text-[13px] text-[var(--fei-text-secondary)] leading-relaxed">
+                    将把当前音频（{audioBinding.fileName || '已绑定音频'}
+                    {dur > 0 ? `，${formatAudioTime(dur)}` : ''}
+                    ）发送至转写服务（{preset ? preset.shortLabel : '自定义'} · {asrCfg.model}）生成时间戳，并仅在本地匹配到当前文档（不会生成临时文档）。
+                  </p>
+                )}
+                {aiAlignRunning && (
+                  <p className="text-[13px] text-[var(--fei-text-secondary)] leading-relaxed">
+                    {aiAlignProgressText || '正在处理…'}
+                  </p>
+                )}
+                {aiAlignError && !aiAlignRunning && (
+                  <p className="text-[13px] text-[var(--fei-text-primary)] leading-relaxed">
+                    {aiAlignError}
+                  </p>
+                )}
+              </div>
+
+              <div className="flex items-center justify-end gap-2">
+                {aiAlignRunning ? (
+                  <button
+                    type="button"
+                    onClick={handleCancelAiAlign}
+                    className="h-9 px-3.5 rounded-lg border border-[var(--fei-border)] text-[13px] text-[var(--fei-text-secondary)] hover:bg-[var(--fei-bg-hover)] cursor-pointer transition-colors"
+                  >
+                    取消
+                  </button>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={handleCancelAiAlign}
+                      className="h-9 px-3.5 rounded-lg border border-[var(--fei-border)] text-[13px] text-[var(--fei-text-secondary)] hover:bg-[var(--fei-bg-hover)] cursor-pointer transition-colors"
+                    >
+                      {aiAlignError ? '关闭' : '取消'}
+                    </button>
+                    {needsSettingsRedirect ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          handleCancelAiAlign();
+                          setShowSyncModal(true);
+                        }}
+                        className="h-9 px-3.5 rounded-lg bg-[var(--fei-text-primary)] text-[var(--fei-bg)] text-[13px] font-medium hover:opacity-90 cursor-pointer transition-opacity"
+                      >
+                        去设置
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => void handleConfirmAiAlign()}
+                        className="h-9 px-3.5 rounded-lg bg-[var(--fei-text-primary)] text-[var(--fei-bg)] text-[13px] font-medium hover:opacity-90 cursor-pointer transition-opacity"
+                      >
+                        {aiAlignError ? '重试' : '开始对齐'}
+                      </button>
+                    )}
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Toast */}
       {toast && (
