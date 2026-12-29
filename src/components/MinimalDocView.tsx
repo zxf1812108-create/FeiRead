@@ -139,6 +139,12 @@ interface MinimalDocViewProps {
   onSpeakSelectedText?: (text: string, startOffset?: number) => void;
   activeHighlightRange?: { start: number; end: number } | null;
   followActiveHighlight?: boolean;
+  forceFollowNonce?: number;
+  onUserViewportNavigated?: (payload: {
+    reason: 'page-up' | 'page-down' | 'scroll' | 'jump';
+    visibleStartOffset: number;
+    visibleEndOffset: number;
+  }) => void;
 }
 
 interface CopyPopoverState {
@@ -823,6 +829,8 @@ export const MinimalDocView = forwardRef<MinimalDocViewHandle, MinimalDocViewPro
       onSpeakSelectedText,
       activeHighlightRange = null,
       followActiveHighlight = true,
+      forceFollowNonce = 0,
+      onUserViewportNavigated,
     },
     ref
   ) {
@@ -1043,6 +1051,10 @@ export const MinimalDocView = forwardRef<MinimalDocViewHandle, MinimalDocViewPro
     followActiveHighlightRef.current = followActiveHighlight;
     const lastManualScrollAtRef = useRef<number>(0);
     const lastFollowedHighlightStartRef = useRef<number | null>(null);
+    const onUserViewportNavigatedRef = useRef(onUserViewportNavigated);
+    onUserViewportNavigatedRef.current = onUserViewportNavigated;
+    const userNavTimerRef = useRef<number | null>(null);
+    const prevForceFollowNonceRef = useRef<number>(forceFollowNonce);
 
     const notesByBlockIdx = useMemo(() => {
       const map = new Map<number, ReadingNote[]>();
@@ -1986,12 +1998,68 @@ export const MinimalDocView = forwardRef<MinimalDocViewHandle, MinimalDocViewPro
     const recomputeHighlightOverlayRef = useRef(recomputeHighlightOverlay);
     recomputeHighlightOverlayRef.current = recomputeHighlightOverlay;
 
+    const cancelUserViewportNavigatedTimer = () => {
+      if (userNavTimerRef.current !== null) {
+        window.clearTimeout(userNavTimerRef.current);
+        userNavTimerRef.current = null;
+      }
+    };
+
+    const scheduleUserViewportNavigated = (
+      reason: 'page-up' | 'page-down' | 'scroll' | 'jump',
+      delayMs: number
+    ) => {
+      if (!onUserViewportNavigatedRef.current) return;
+      cancelUserViewportNavigatedTimer();
+      const fire = () => {
+        userNavTimerRef.current = null;
+        if (!onUserViewportNavigatedRef.current) return;
+        if (isRestoringViewport()) return;
+        if (
+          isMdictPopupOpenRef.current ||
+          showOutlineRef.current ||
+          previewImageRef.current ||
+          copyPopoverRef.current ||
+          webCustomSelectionRef.current ||
+          Boolean(window.getSelection()?.toString()?.trim())
+        ) {
+          return;
+        }
+        const vis = computeVisibleCharOffsetRange();
+        onUserViewportNavigatedRef.current({
+          reason,
+          visibleStartOffset: vis.start,
+          visibleEndOffset: vis.end,
+        });
+      };
+      if (delayMs <= 0) {
+        window.requestAnimationFrame(() => {
+          window.requestAnimationFrame(fire);
+        });
+      } else {
+        userNavTimerRef.current = window.setTimeout(fire, delayMs);
+      }
+    };
+
+    useEffect(() => {
+      return () => {
+        cancelUserViewportNavigatedTimer();
+      };
+    }, []);
+
     useLayoutEffect(() => {
+      if (forceFollowNonce !== prevForceFollowNonceRef.current) {
+        prevForceFollowNonceRef.current = forceFollowNonce;
+        cancelUserViewportNavigatedTimer();
+        lastManualScrollAtRef.current = 0;
+        lastFollowedHighlightStartRef.current = null;
+      }
       recomputeHighlightOverlay(true);
     }, [
       activeHighlightRange?.start,
       activeHighlightRange?.end,
       followActiveHighlight,
+      forceFollowNonce,
       doc.id,
       content,
       fontSize,
@@ -2599,93 +2667,7 @@ export const MinimalDocView = forwardRef<MinimalDocViewHandle, MinimalDocViewPro
         return { text, startOffset };
       },
       getVisibleCharOffsetRange() {
-        const raw = contentRef.current;
-        const start = captureCurrentCharOffset();
-        if (!raw) return { start: 0, end: 0, isAtBottom: true };
-        const el = scrollRef.current;
-        const articleEl = articleRef.current;
-        if (!el || !articleEl) return { start, end: raw.length, isAtBottom: true };
-
-        const viewTop = el.scrollTop;
-        const viewHeight = el.clientHeight;
-        const maxScroll = Math.max(0, el.scrollHeight - viewHeight);
-        if (viewHeight <= 0 || viewTop >= maxScroll - 8) {
-          return { start, end: raw.length, isAtBottom: true };
-        }
-
-        const effectiveBottom = viewTop + viewHeight - bottomClipPxRef.current;
-        const scanSpan = Math.max(220, Math.round(viewHeight * 0.85));
-        const lines = collectVisualLinesInBand(
-          el,
-          articleEl,
-          Math.max(0, effectiveBottom - scanSpan),
-          effectiveBottom + scanSpan
-        );
-
-        // Mirror performPageDown: find the exact first line that does NOT fit completely on the current page.
-        // Its start charOffset is the exact boundary where the current page ends and the next page begins.
-        const firstIncompleteIdx = lines.findIndex((line) => line.bottom > effectiveBottom + 0.5);
-        if (firstIncompleteIdx !== -1) {
-          for (let idx = firstIncompleteIdx; idx < lines.length; idx++) {
-            const nextLine = lines[idx];
-            if (!nextLine.text.trim()) continue;
-            const exactText =
-              extractExactVisualLineText(el, articleEl, nextLine.top, nextLine.bottom) ||
-              nextLine.text.slice(0, 48);
-            const nextStart = resolveReadViewportCharOffset(
-              el,
-              articleEl,
-              raw,
-              nextLine.top,
-              nextLine.bottom,
-              exactText
-            );
-            if (nextStart > start && nextStart < raw.length) {
-              return {
-                start,
-                end: nextStart,
-                isAtBottom: false,
-              };
-            }
-          }
-        }
-
-        // Geometric fallback: interpolate exact charOffset at effectiveBottom inside the crossing DOM block
-        const containerRect = el.getBoundingClientRect();
-        const baseOffset = viewTop - containerRect.top;
-        const effectiveBottomClient = effectiveBottom - baseOffset;
-        const visibleBlocks = findBlocksInClientYRange(
-          articleEl,
-          containerRect.top,
-          effectiveBottomClient + 48
-        );
-        if (visibleBlocks.length > 0) {
-          for (let i = visibleBlocks.length - 1; i >= 0; i--) {
-            const b = visibleBlocks[i];
-            const bStart = Number(b.getAttribute('data-start-offset'));
-            const bEnd = Number(b.getAttribute('data-end-offset'));
-            if (!Number.isFinite(bStart) || !Number.isFinite(bEnd) || bEnd <= bStart) continue;
-            const rect = b.getBoundingClientRect();
-            const bTop = rect.top + baseOffset;
-            const bBottom = rect.bottom + baseOffset;
-            if (bTop <= effectiveBottom + 2) {
-              if (bBottom > effectiveBottom + 2 && bBottom > bTop) {
-                const ratio = Math.min(1, Math.max(0, (effectiveBottom - bTop) / (bBottom - bTop)));
-                const estEnd = Math.round(bStart + ratio * (bEnd - bStart));
-                if (estEnd > start) {
-                  return { start, end: Math.min(raw.length, estEnd), isAtBottom: false };
-                }
-              }
-              if (bEnd > start) {
-                return { start, end: Math.min(raw.length, bEnd), isAtBottom: false };
-              }
-            }
-          }
-        }
-
-        const estRatio = Math.min(1, Math.max(0, (viewTop + viewHeight) / Math.max(1, el.scrollHeight)));
-        const estOffset = Math.max(start + 1, Math.round(estRatio * raw.length));
-        return { start, end: Math.min(raw.length, estOffset), isAtBottom: false };
+        return computeVisibleCharOffsetRange();
       },
       ensureCharOffsetVisible(charOffset: number) {
         const el = scrollRef.current;
@@ -2742,6 +2724,7 @@ export const MinimalDocView = forwardRef<MinimalDocViewHandle, MinimalDocViewPro
         return;
       }
       lastManualScrollAtRef.current = performance.now();
+      scheduleUserViewportNavigated('scroll', 420);
       if (pendingTypographyAnchorRef.current) {
         if (Math.abs(el.scrollTop - lastProgrammaticScrollTopRef.current) > 8) {
           clearTypographyLock();
@@ -2751,6 +2734,93 @@ export const MinimalDocView = forwardRef<MinimalDocViewHandle, MinimalDocViewPro
       }
       scheduleEmitViewState(260);
     };
+
+    function computeVisibleCharOffsetRange(): { start: number; end: number; isAtBottom: boolean } {
+      const raw = contentRef.current;
+      const start = captureCurrentCharOffset();
+      if (!raw) return { start: 0, end: 0, isAtBottom: true };
+      const el = scrollRef.current;
+      const articleEl = articleRef.current;
+      if (!el || !articleEl) return { start, end: raw.length, isAtBottom: true };
+
+      const viewTop = el.scrollTop;
+      const viewHeight = el.clientHeight;
+      const maxScroll = Math.max(0, el.scrollHeight - viewHeight);
+      if (viewHeight <= 0 || viewTop >= maxScroll - 8) {
+        return { start, end: raw.length, isAtBottom: true };
+      }
+
+      const effectiveBottom = viewTop + viewHeight - bottomClipPxRef.current;
+      const scanSpan = Math.max(220, Math.round(viewHeight * 0.85));
+      const lines = collectVisualLinesInBand(
+        el,
+        articleEl,
+        Math.max(0, effectiveBottom - scanSpan),
+        effectiveBottom + scanSpan
+      );
+
+      const firstIncompleteIdx = lines.findIndex((line) => line.bottom > effectiveBottom + 0.5);
+      if (firstIncompleteIdx !== -1) {
+        for (let idx = firstIncompleteIdx; idx < lines.length; idx++) {
+          const nextLine = lines[idx];
+          if (!nextLine.text.trim()) continue;
+          const exactText =
+            extractExactVisualLineText(el, articleEl, nextLine.top, nextLine.bottom) ||
+            nextLine.text.slice(0, 48);
+          const nextStart = resolveReadViewportCharOffset(
+            el,
+            articleEl,
+            raw,
+            nextLine.top,
+            nextLine.bottom,
+            exactText
+          );
+          if (nextStart > start && nextStart < raw.length) {
+            return {
+              start,
+              end: nextStart,
+              isAtBottom: false,
+            };
+          }
+        }
+      }
+
+      const containerRect = el.getBoundingClientRect();
+      const baseOffset = viewTop - containerRect.top;
+      const effectiveBottomClient = effectiveBottom - baseOffset;
+      const visibleBlocks = findBlocksInClientYRange(
+        articleEl,
+        containerRect.top,
+        effectiveBottomClient + 48
+      );
+      if (visibleBlocks.length > 0) {
+        for (let i = visibleBlocks.length - 1; i >= 0; i--) {
+          const b = visibleBlocks[i];
+          const bStart = Number(b.getAttribute('data-start-offset'));
+          const bEnd = Number(b.getAttribute('data-end-offset'));
+          if (!Number.isFinite(bStart) || !Number.isFinite(bEnd) || bEnd <= bStart) continue;
+          const rect = b.getBoundingClientRect();
+          const bTop = rect.top + baseOffset;
+          const bBottom = rect.bottom + baseOffset;
+          if (bTop <= effectiveBottom + 2) {
+            if (bBottom > effectiveBottom + 2 && bBottom > bTop) {
+              const ratio = Math.min(1, Math.max(0, (effectiveBottom - bTop) / (bBottom - bTop)));
+              const estEnd = Math.round(bStart + ratio * (bEnd - bStart));
+              if (estEnd > start) {
+                return { start, end: Math.min(raw.length, estEnd), isAtBottom: false };
+              }
+            }
+            if (bEnd > start) {
+              return { start, end: Math.min(raw.length, bEnd), isAtBottom: false };
+            }
+          }
+        }
+      }
+
+      const estRatio = Math.min(1, Math.max(0, (viewTop + viewHeight) / Math.max(1, el.scrollHeight)));
+      const estOffset = Math.max(start + 1, Math.round(estRatio * raw.length));
+      return { start, end: Math.min(raw.length, estOffset), isAtBottom: false };
+    }
 
     const isUserPressing = () =>
       nativeTouchActiveRef.current || domTouchActiveRef.current || domMouseActiveRef.current;
@@ -4562,6 +4632,8 @@ export const MinimalDocView = forwardRef<MinimalDocViewHandle, MinimalDocViewPro
       }
       updateEdgeClips();
       reportReadProgress();
+      lastManualScrollAtRef.current = performance.now();
+      scheduleUserViewportNavigated('page-up', 280);
       // Defer heavier charOffset + storage persistence off the tap frame for instant zero-lag turns
       scheduleEmitViewState(420);
     };
@@ -4632,6 +4704,10 @@ export const MinimalDocView = forwardRef<MinimalDocViewHandle, MinimalDocViewPro
       if (el.scrollTop > currentTop + 1 && onManualPageDownRef.current) {
         const newPageStartOffset = captureCurrentCharOffset();
         onManualPageDownRef.current({ prevPageStartOffset, newPageStartOffset });
+      }
+      if (el.scrollTop > currentTop + 1) {
+        lastManualScrollAtRef.current = performance.now();
+        scheduleUserViewportNavigated('page-down', 280);
       }
       // Defer heavier charOffset + storage persistence off the tap frame for instant zero-lag turns
       scheduleEmitViewState(420);
@@ -4852,6 +4928,8 @@ export const MinimalDocView = forwardRef<MinimalDocViewHandle, MinimalDocViewPro
       updateEdgeClips();
       emitCurrentViewState();
       setShowOutline(false);
+      lastManualScrollAtRef.current = performance.now();
+      scheduleUserViewportNavigated('jump', 0);
     };
 
     function jumpToCharOffsetInternal(charOffset: number, shouldEmitState = false) {
@@ -4931,6 +5009,8 @@ export const MinimalDocView = forwardRef<MinimalDocViewHandle, MinimalDocViewPro
       setOutlineInitialSearch(false);
       setShowOutline(false);
       jumpToCharOffsetInternal(bookmark.charOffset, true);
+      lastManualScrollAtRef.current = performance.now();
+      scheduleUserViewportNavigated('jump', 0);
     };
 
     const handleJumpToCharOffsetFromOutline = (charOffset: number) => {
@@ -4938,6 +5018,8 @@ export const MinimalDocView = forwardRef<MinimalDocViewHandle, MinimalDocViewPro
       setOutlineInitialSearch(false);
       setShowOutline(false);
       jumpToCharOffsetInternal(charOffset, true);
+      lastManualScrollAtRef.current = performance.now();
+      scheduleUserViewportNavigated('jump', 0);
     };
 
     const handleJumpToProgressPercent = (percent: number) => {
@@ -4948,14 +5030,14 @@ export const MinimalDocView = forwardRef<MinimalDocViewHandle, MinimalDocViewPro
       const totalLen = contentRef.current.length;
       if (clamped <= 0) {
         jumpToCharOffsetInternal(0, true);
-        return;
-      }
-      if (clamped >= 100) {
+      } else if (clamped >= 100) {
         jumpToCharOffsetInternal(Math.max(0, totalLen - 1), true);
-        return;
+      } else {
+        const targetOffset = Math.round((clamped / 100) * totalLen);
+        jumpToCharOffsetInternal(targetOffset, true);
       }
-      const targetOffset = Math.round((clamped / 100) * totalLen);
-      jumpToCharOffsetInternal(targetOffset, true);
+      lastManualScrollAtRef.current = performance.now();
+      scheduleUserViewportNavigated('jump', 0);
     };
 
     const handleFetch = async () => {

@@ -8,6 +8,7 @@ import {
   DocAudioBinding,
   estimateTypicalSentenceDurationSec,
   formatTrackShortTitle,
+  getActiveSubtitleAnchorRange,
   getBindingTracks,
   getVirtualTimeline,
   isMultiTrackBinding,
@@ -118,6 +119,13 @@ export function useDocAudioPlayer({
     rawTimeSec: 0,
     lastTapAt: 0,
   });
+  const [seekFollowNonce, setSeekFollowNonce] = useState(0);
+  const currentTimeSecRef = useRef(currentTimeSec);
+  currentTimeSecRef.current = currentTimeSec;
+  const pendingUserSeekLockRef = useRef<{
+    until: number;
+    targetVirtualSec: number;
+  } | null>(null);
   const pendingAlignCalRef = useRef<{
     docId: string;
     charOffset: number;
@@ -830,6 +838,22 @@ export function useDocAudioPlayer({
         return;
       }
 
+      // Ignore stale progress events briefly after a user-initiated page->audio seek
+      // so the highlight/viewport never snaps back to the old sentence mid-seek.
+      const seekLock = pendingUserSeekLockRef.current;
+      if (seekLock) {
+        if (Date.now() < seekLock.until) {
+          if (Math.abs(virtualSec - seekLock.targetVirtualSec) > 2.0) {
+            isPlayingRef.current = ev.isPlaying;
+            setIsPlaying(ev.isPlaying);
+            return;
+          }
+          pendingUserSeekLockRef.current = null;
+        } else {
+          pendingUserSeekLockRef.current = null;
+        }
+      }
+
       isPlayingRef.current = ev.isPlaying;
       setIsPlaying(ev.isPlaying);
       setCurrentTimeSec(virtualSec);
@@ -1435,7 +1459,10 @@ export function useDocAudioPlayer({
         pendingCal.settledVirtualSec = clamped;
       }
 
-      await seekOrPlayVirtualPosition(latestBinding, clamped, true);
+      const ok = await seekOrPlayVirtualPosition(latestBinding, clamped, true);
+      if (ok) {
+        setSeekFollowNonce((n) => n + 1);
+      }
     },
     [ensureActiveTrackLoaded, seekOrPlayVirtualPosition]
   );
@@ -1497,7 +1524,10 @@ export function useDocAudioPlayer({
         pendingCal.settledVirtualSec = clamped;
       }
 
-      await seekOrPlayVirtualPosition(latestBinding, clamped, true);
+      const ok = await seekOrPlayVirtualPosition(latestBinding, clamped, true);
+      if (ok) {
+        setSeekFollowNonce((n) => n + 1);
+      }
     },
     [ensureActiveTrackLoaded, seekOrPlayVirtualPosition]
   );
@@ -1539,6 +1569,7 @@ export function useDocAudioPlayer({
           onAudioUserActivityRef.current?.();
         }
         setCurrentTimeSec(loaded.virtualTimeSec);
+        setSeekFollowNonce((n) => n + 1);
         lastPageTurnAtRef.current = Date.now();
         persistProgressSnapshot(latest, loaded.trackIndex, 0);
       } finally {
@@ -1797,6 +1828,72 @@ export function useDocAudioPlayer({
     };
   }, [binding, activeTrackIndex]);
 
+  const handleUserViewportNavigated = useCallback(
+    async ({
+      visibleStartOffset,
+      visibleEndOffset,
+    }: {
+      reason: 'page-up' | 'page-down' | 'scroll' | 'jump';
+      visibleStartOffset: number;
+      visibleEndOffset: number;
+    }) => {
+      if (!isPlayingRef.current) return;
+      if (!isPlaybackAllowedNow()) return;
+      const curDoc = docRef.current;
+      const curBinding = bindingRef.current;
+      if (!curDoc || !curBinding || !curDoc.content) return;
+      // Auto document->audio seek applies only to documents with exact subtitle/transcription anchors
+      if ((curBinding.subtitleAnchors?.length ?? 0) < 2) return;
+
+      const tl = getVirtualTimeline(curBinding);
+      const effectiveDur =
+        tl.totalDurationSec > 0
+          ? tl.totalDurationSec
+          : durationSec > 0
+            ? durationSec
+            : curBinding.durationSec || 0;
+      if (effectiveDur <= 0) return;
+
+      const curVirtual = currentTimeSecRef.current;
+      const activeRange = getActiveSubtitleAnchorRange(curDoc.content, curVirtual, curBinding);
+      const activeStart = activeRange
+        ? activeRange.startOffset
+        : audioTimeToCharOffset(curDoc.content, curVirtual, effectiveDur, curBinding);
+      const activeEnd = activeRange ? activeRange.endOffset : activeStart + 1;
+
+      // If the currently playing sentence is still visible on screen (e.g. slight scroll tweak),
+      // keep playing smoothly instead of interrupting it.
+      const overlapsVisible =
+        activeEnd >= visibleStartOffset - 16 && activeStart <= visibleEndOffset + 16;
+      if (overlapsVisible) return;
+
+      const alignedOffset = resolveAlignTargetCharOffset(
+        curDoc.content,
+        visibleStartOffset,
+        visibleEndOffset
+      );
+      const rawTargetSec = charOffsetToAudioTime(
+        curDoc.content,
+        alignedOffset,
+        effectiveDur,
+        curBinding
+      );
+      const targetSec = Math.max(0, Math.min(Math.max(0, effectiveDur - 0.5), rawTargetSec));
+      if (Math.abs(targetSec - curVirtual) < 0.8) return;
+
+      seekBurstRef.current.lastTapAt = 0;
+      sentenceBurstRef.current.lastTapAt = 0;
+      pendingAlignCalRef.current = null;
+      pendingUserSeekLockRef.current = {
+        until: Date.now() + 850,
+        targetVirtualSec: targetSec,
+      };
+      setCurrentTimeSec(targetSec);
+      await seekOrPlayVirtualPosition(curBinding, targetSec, true);
+    },
+    [durationSec, isPlaybackAllowedNow, seekOrPlayVirtualPosition]
+  );
+
   return {
     audioBinding: binding,
     showAudioBindModal: showBindModal,
@@ -1810,6 +1907,7 @@ export function useDocAudioPlayer({
     audioActiveTrackIndex: activeTrackIndex,
     audioTrackCount: trackSummary.trackCount,
     audioActiveTrackTitle: trackSummary.activeTrackTitle,
+    seekFollowNonce,
     handleToolbarAudioClick,
     handleToggleBoundAudioPlay,
     handleToolbarAudioLongPress,
@@ -1823,6 +1921,7 @@ export function useDocAudioPlayer({
     handleStepAudioTrack: handleStepTrack,
     handleShowAudioVolume: handleShowSystemVolume,
     handleAudioManualPageDown: handleManualPageDown,
+    handleUserViewportNavigated,
     reloadAudioBinding,
     forceStopAudio,
   };

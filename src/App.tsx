@@ -11,7 +11,6 @@ import {
   Settings,
   Trash,
   Undo2,
-  Volume2,
 } from 'lucide-react';
 import { useAiTtsPlayer } from './hooks/useAiTtsPlayer';
 import { loadTtsConfig, saveTtsConfig, TtsConfig } from './utils/ttsService';
@@ -3034,12 +3033,14 @@ export default function App() {
     isAudioPlaying,
     audioBusy,
     audioCurrentTimeSec,
+    seekFollowNonce,
     handleToggleBoundAudioPlay,
     handleStepAudioSentence,
     handleSeekAudioRelative,
     handleAlignAudioToCurrentPage,
     handlePlayAudioFromCharOffset,
     handleAudioManualPageDown,
+    handleUserViewportNavigated,
     reloadAudioBinding,
     forceStopAudio,
   } = useDocAudioPlayer({
@@ -6840,7 +6841,9 @@ export default function App() {
             speakButtonLabel={hasExactAudioAnchors ? '播放' : '朗读'}
             onSpeakSelectedText={speakSelectionPreferLocalAudio}
             activeHighlightRange={aiTts.activeRange ?? activeAudioHighlightRange}
-            followActiveHighlight={ttsConfig.autoTurnPage}
+            followActiveHighlight={hasExactAudioAnchors ? true : ttsConfig.autoTurnPage}
+            forceFollowNonce={seekFollowNonce}
+            onUserViewportNavigated={handleUserViewportNavigated}
           />
         ) : (
           <MinimalTreeView
@@ -7490,17 +7493,9 @@ export default function App() {
                       onClick={handleToolbarAiTtsClick}
                       aria-label="AI 朗读（若有选中文字则朗读选中内容，否则从当前页开头朗读）"
                       title="AI 朗读（选中句子则读选中内容，否则从本页开头朗读）"
-                      className="w-[44px] sm:w-[48px] h-[46px] inline-flex items-center justify-center rounded-lg text-[var(--fei-text-muted)] hover:text-[var(--fei-text-primary)] hover:bg-[var(--fei-bg-hover)] transition-colors shrink-0 select-none cursor-pointer"
+                      className="h-[46px] px-2.5 sm:px-3 inline-flex items-center justify-center rounded-lg text-[13px] sm:text-[14px] font-medium whitespace-nowrap text-[var(--fei-text-muted)] hover:text-[var(--fei-text-primary)] hover:bg-[var(--fei-bg-hover)] transition-colors shrink-0 select-none cursor-pointer"
                     >
-                      <span className="relative inline-flex items-center justify-center w-[26px] h-[24px]">
-                        <Volume2 className="w-[19px] h-[19px] -translate-x-[2px] translate-y-[1px]" strokeWidth={1.8} />
-                        <span
-                          aria-hidden="true"
-                          className="absolute -top-[1px] -right-[5px] px-[2px] py-[0.5px] rounded-[2.5px] bg-[var(--fei-bg)] border border-current text-[7.5px] font-bold leading-none tracking-tight text-current eink:border-[var(--fei-text-primary)] eink:text-[var(--fei-text-primary)]"
-                        >
-                          AI
-                        </span>
-                      </span>
+                      AI读
                     </button>
                   )}
                   {showWhistleButton && (
