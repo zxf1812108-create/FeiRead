@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { FileAudio, FolderOpen, RefreshCw, Sparkles, X } from 'lucide-react';
+import { FileAudio, FolderOpen, RefreshCw, X } from 'lucide-react';
 import {
   AudioTrackItem,
   DocAudioBinding,
@@ -784,72 +784,6 @@ export const AudioBindModal: React.FC<AudioBindModalProps> = ({
 
               {/* Replace Actions */}
               <div className="space-y-2">
-                {!isMultiTrack && !hasExactSubtitles && !confirmAiAlign && !aiAlignRunning && (
-                  <button
-                    type="button"
-                    disabled={working}
-                    onClick={() => {
-                      setErrorMsg(null);
-                      setStatusNote(null);
-                      setConfirmUnbind(false);
-                      setConfirmAiAlign(true);
-                    }}
-                    className={secondaryBtnCls}
-                  >
-                    <Sparkles className="w-4 h-4" strokeWidth={1.8} />
-                    <span>AI 对齐</span>
-                  </button>
-                )}
-                {confirmAiAlign && !aiAlignRunning && (
-                  <div className="rounded-xl border border-[var(--fei-border-strong)] bg-[var(--fei-bg-subtle)] px-3 py-2.5 space-y-2">
-                    <p className="text-[12px] text-[var(--fei-text-secondary)] leading-relaxed">
-                      将当前音频（{binding.fileName || '已绑定音频'}
-                      {timeline.totalDurationSec > 0 ? `，${formatAudioTime(timeline.totalDurationSec)}` : ''}
-                      ）发送至转写服务（{asrPreset ? asrPreset.shortLabel : '自定义'} · {asrCfg?.model}）生成时间戳并匹配到正文（不生成临时文档）。
-                    </p>
-                    <div className="flex items-center justify-end gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => setConfirmAiAlign(false)}
-                        className="px-2.5 h-7 rounded-lg text-[11.5px] text-[var(--fei-text-muted)] hover:bg-[var(--fei-bg-hover)] cursor-pointer"
-                      >
-                        取消
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleStartAiAlign()}
-                        className="px-2.5 h-7 rounded-lg text-[11.5px] font-medium bg-[var(--fei-btn-primary-bg)] text-[var(--fei-btn-primary-text)] cursor-pointer"
-                      >
-                        开始对齐
-                      </button>
-                    </div>
-                  </div>
-                )}
-                {aiAlignRunning && (
-                  <div className="rounded-xl border border-[var(--fei-border-strong)] bg-[var(--fei-bg-subtle)] px-3 py-2.5 flex items-center justify-between gap-2">
-                    <span className="text-[12px] text-[var(--fei-text-secondary)] truncate">
-                      {aiAlignProgress || '正在执行 AI 对齐…'}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={handleCancelAiAlign}
-                      className="px-2.5 h-7 rounded-lg text-[11.5px] text-[var(--fei-text-muted)] hover:bg-[var(--fei-bg-hover)] shrink-0 cursor-pointer"
-                    >
-                      取消
-                    </button>
-                  </div>
-                )}
-                {canRedirectToSettings && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onOpenSettings?.();
-                    }}
-                    className="w-full py-0.5 text-[11.5px] font-medium text-[var(--fei-text-primary)] underline underline-offset-2 cursor-pointer"
-                  >
-                    前往设置配置转写服务
-                  </button>
-                )}
                 <button
                   type="button"
                   disabled={working || aiAlignRunning}
@@ -880,9 +814,61 @@ export const AudioBindModal: React.FC<AudioBindModalProps> = ({
                 )}
               </div>
 
-              {/* Subtle muted text utilities: Reset Calibration / Unbind */}
-              {!confirmUnbind ? (
+              {/* Subtle muted text utilities: AI Align / Reset Calibration / Unbind */}
+              {aiAlignRunning ? (
+                <div className="rounded-xl border border-[var(--fei-border-strong)] bg-[var(--fei-bg-subtle)] px-3 py-2.5 flex items-center justify-between gap-2">
+                  <span className="text-[12px] text-[var(--fei-text-secondary)] truncate">
+                    {aiAlignProgress || '正在执行 AI 对齐…'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleCancelAiAlign}
+                    className="px-2.5 h-7 rounded-lg text-[11.5px] text-[var(--fei-text-muted)] hover:bg-[var(--fei-bg-hover)] shrink-0 cursor-pointer"
+                  >
+                    取消
+                  </button>
+                </div>
+              ) : confirmAiAlign ? (
+                <div className="rounded-xl border border-[var(--fei-border-strong)] bg-[var(--fei-bg-subtle)] px-3 py-2.5 space-y-2">
+                  <p className="text-[12px] text-[var(--fei-text-secondary)] leading-relaxed">
+                    将当前音频（{binding.fileName || '已绑定音频'}
+                    {timeline.totalDurationSec > 0 ? `，${formatAudioTime(timeline.totalDurationSec)}` : ''}
+                    ）发送至转写服务（{asrPreset ? asrPreset.shortLabel : '自定义'} · {asrCfg?.model}）生成时间戳并匹配到正文（不生成临时文档）。
+                  </p>
+                  <div className="flex items-center justify-end gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setConfirmAiAlign(false)}
+                      className="px-2.5 h-7 rounded-lg text-[11.5px] text-[var(--fei-text-muted)] hover:bg-[var(--fei-bg-hover)] cursor-pointer"
+                    >
+                      取消
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleStartAiAlign()}
+                      className="px-2.5 h-7 rounded-lg text-[11.5px] font-medium bg-[var(--fei-btn-primary-bg)] text-[var(--fei-btn-primary-text)] cursor-pointer"
+                    >
+                      开始对齐
+                    </button>
+                  </div>
+                </div>
+              ) : !confirmUnbind ? (
                 <div className="pt-0.5 flex items-center justify-center gap-4 text-[11.5px] text-[var(--fei-text-muted)]">
+                  {!isMultiTrack && !hasExactSubtitles && (
+                    <button
+                      type="button"
+                      disabled={working}
+                      onClick={() => {
+                        setErrorMsg(null);
+                        setStatusNote(null);
+                        setConfirmUnbind(false);
+                        setConfirmAiAlign(true);
+                      }}
+                      className="hover:text-[var(--fei-text-primary)] transition-colors cursor-pointer"
+                    >
+                      AI 对齐
+                    </button>
+                  )}
                   {(binding.calibrationAnchors.length > 0 || isAiAligned) && (
                     <button
                       type="button"
@@ -939,9 +925,22 @@ export const AudioBindModal: React.FC<AudioBindModalProps> = ({
           )}
 
           {errorMsg && (
-            <p className="text-[12px] leading-snug text-red-600 dark:text-red-400 eink:text-[var(--fei-text-primary)] eink:font-medium">
-              {errorMsg}
-            </p>
+            <div className="space-y-1">
+              <p className="text-[12px] leading-snug text-red-600 dark:text-red-400 eink:text-[var(--fei-text-primary)] eink:font-medium">
+                {errorMsg}
+              </p>
+              {canRedirectToSettings && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onOpenSettings?.();
+                  }}
+                  className="py-0.5 text-[11.5px] font-medium text-[var(--fei-text-primary)] underline underline-offset-2 cursor-pointer"
+                >
+                  前往设置配置转写服务
+                </button>
+              )}
+            </div>
           )}
           {statusNote && !errorMsg && (
             <p className="text-[12px] leading-snug text-center text-[var(--fei-text-muted)]">
