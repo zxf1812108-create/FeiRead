@@ -5115,31 +5115,46 @@ export const MinimalDocView = forwardRef<MinimalDocViewHandle, MinimalDocViewPro
                     ))}
                   </div>
                 )}
-                {highlightBoxes.length > 0 && highlightStyle === 'bar' && (
-                  <div aria-hidden="true" className="pointer-events-none absolute inset-0 z-[1]">
-                    {highlightBoxes.map((b, idx) => {
-                      const barTop = Math.round(b.top + 3);
-                      const barHeight = Math.max(10, Math.round(b.height - 6));
-                      const hasBookmarkOnLine = marginMarkers.some(
-                        (m) => m.top < barTop + barHeight && m.top + m.height > barTop
-                      );
-                      return (
-                        <span
-                          key={idx}
-                          style={{
-                            top: `${barTop}px`,
-                            height: `${barHeight}px`,
-                          }}
-                          className={`absolute w-[2px] rounded-full eink:rounded-none bg-[var(--fei-text-muted)]/80 eink:bg-[var(--fei-text-primary)] ${
-                            hasBookmarkOnLine
-                              ? '-left-[4px] sm:-left-[5px]'
-                              : '-left-[11px] sm:-left-[12px]'
-                          }`}
-                        />
-                      );
-                    })}
-                  </div>
-                )}
+                {highlightBoxes.length > 0 && highlightStyle === 'bar' && (() => {
+                  const sorted = [...highlightBoxes].sort((a, b) => a.top - b.top);
+                  const segments: Array<{ top: number; bottom: number; maxH: number }> = [];
+                  for (const b of sorted) {
+                    const top = Math.round(b.top + 3);
+                    const bottom = Math.max(top + 10, Math.round(b.top + b.height - 3));
+                    const prev = segments[segments.length - 1];
+                    const maxGap = Math.max((prev ? Math.max(prev.maxH, b.height) : b.height) * 1.6, 48);
+                    if (prev && top - prev.bottom <= maxGap) {
+                      prev.bottom = Math.max(prev.bottom, bottom);
+                      prev.maxH = Math.max(prev.maxH, b.height);
+                    } else {
+                      segments.push({ top, bottom, maxH: b.height });
+                    }
+                  }
+                  return (
+                    <div aria-hidden="true" className="pointer-events-none absolute inset-0 z-[1]">
+                      {segments.map((seg, idx) => {
+                        const barHeight = Math.max(10, seg.bottom - seg.top);
+                        const hasBookmarkOnSegment = marginMarkers.some(
+                          (m) => m.top < seg.bottom && m.top + m.height > seg.top
+                        );
+                        return (
+                          <span
+                            key={idx}
+                            style={{
+                              top: `${seg.top}px`,
+                              height: `${barHeight}px`,
+                            }}
+                            className={`absolute w-[2px] rounded-full eink:rounded-none bg-[var(--fei-text-muted)]/80 eink:bg-[var(--fei-text-primary)] ${
+                              hasBookmarkOnSegment
+                                ? '-left-[4px] sm:-left-[5px]'
+                                : '-left-[11px] sm:-left-[12px]'
+                            }`}
+                          />
+                        );
+                      })}
+                    </div>
+                  );
+                })()}
                 {webCustomSelection && webCustomSelection.rects.length > 0 && (
                   <div aria-hidden="true" className="pointer-events-none absolute inset-0 z-[1]">
                     {webCustomSelection.rects.map((r, idx) => (

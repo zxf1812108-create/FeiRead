@@ -36,7 +36,6 @@ import {
 } from '../utils/audioPlayer';
 
 import { extractSyncedAudioFields, SyncedAudioState } from '../utils/audioSync';
-import { runAiAudioAlignmentForBinding } from '../utils/aiAudioAlign';
 
 interface UseDocAudioPlayerOptions {
   mainView: 'tree' | 'doc';
@@ -140,11 +139,6 @@ export function useDocAudioPlayer({
     docId: string;
     alignedAtMs: number;
   } | null>(null);
-  const [aiAlignModalOpen, setAiAlignModalOpen] = useState(false);
-  const [aiAlignRunning, setAiAlignRunning] = useState(false);
-  const [aiAlignProgressText, setAiAlignProgressText] = useState('');
-  const [aiAlignError, setAiAlignError] = useState<string | null>(null);
-  const aiAlignAbortRef = useRef<AbortController | null>(null);
 
   const emitAudioSyncState = useCallback((updated: DocAudioBinding, updatedAt: number) => {
     const syncPayload = extractSyncedAudioFields(
@@ -1922,122 +1916,6 @@ export function useDocAudioPlayer({
     [durationSec, isPlaybackAllowedNow, seekOrPlayVirtualPosition]
   );
 
-  const handleAlignAudioLongPress = useCallback(() => {
-    const curDoc = docRef.current;
-    const curBinding = bindingRef.current;
-    if (!curDoc || !curBinding) return;
-    if ((curBinding.subtitleAnchors?.length ?? 0) >= 2) return;
-    if (isMultiTrackBinding(curBinding)) {
-      onToastRef.current('多轨音频暂不支持 AI 对齐');
-      return;
-    }
-    setAiAlignError(null);
-    setAiAlignProgressText('');
-    setAiAlignModalOpen(true);
-  }, []);
-
-  const handleCancelAiAlign = useCallback(() => {
-    if (aiAlignAbortRef.current) {
-      aiAlignAbortRef.current.abort();
-      aiAlignAbortRef.current = null;
-    }
-    setAiAlignRunning(false);
-    setAiAlignProgressText('');
-    setAiAlignError(null);
-    setAiAlignModalOpen(false);
-  }, []);
-
-  const handleConfirmAiAlign = useCallback(async () => {
-    const curDoc = docRef.current;
-    const curBinding = bindingRef.current;
-    if (!curDoc || !curBinding || aiAlignRunning) return;
-    if (isMultiTrackBinding(curBinding)) {
-      setAiAlignError('多轨音频暂不支持 AI 对齐。');
-      return;
-    }
-
-    const startDocId = curDoc.id;
-    const startBoundAt = curBinding.boundAt;
-    const ctrl = new AbortController();
-    aiAlignAbortRef.current = ctrl;
-
-    setAiAlignRunning(true);
-    setAiAlignError(null);
-    setAiAlignProgressText('正在准备音频…');
-
-    try {
-      const res = await runAiAudioAlignmentForBinding({
-        docContent: curDoc.content,
-        binding: curBinding,
-        onProgress: (text) => {
-          if (aiAlignAbortRef.current === ctrl) {
-            setAiAlignProgressText(text);
-          }
-        },
-        signal: ctrl.signal,
-      });
-
-      if (ctrl.signal.aborted) return;
-
-      const latestDoc = docRef.current;
-      const latestBinding = bindingRef.current;
-      if (!latestDoc || !latestBinding || latestDoc.id !== startDocId || latestBinding.boundAt !== startBoundAt) {
-        return;
-      }
-
-      const now = Date.now();
-      const updated: DocAudioBinding = {
-        ...latestBinding,
-        durationSec: latestBinding.durationSec > 0 ? latestBinding.durationSec : res.durationSec,
-        subtitleFileName: res.subtitleFileName,
-        subtitleAnchors: res.anchors,
-        calibrationAnchors: [],
-        updatedAt: now,
-      };
-      pendingAlignCalRef.current = null;
-      skipNextPageTurnCalAfterAlignRef.current = null;
-      bindingRef.current = updated;
-      setBinding(updated);
-      await saveDocAudioBinding(updated);
-      emitAudioSyncState(updated, now);
-
-      setAiAlignModalOpen(false);
-      setAiAlignProgressText('');
-      setAiAlignError(null);
-      onToastRef.current(`AI 对齐完成（匹配 ${res.matchedCount} 处）`, 2400);
-    } catch (err) {
-      if (ctrl.signal.aborted) return;
-      const msg = err instanceof Error ? err.message : 'AI 对齐失败，请重试。';
-      setAiAlignError(msg);
-      setAiAlignProgressText('');
-    } finally {
-      if (aiAlignAbortRef.current === ctrl) {
-        aiAlignAbortRef.current = null;
-      }
-      setAiAlignRunning(false);
-    }
-  }, [aiAlignRunning, emitAudioSyncState]);
-
-  useEffect(() => {
-    return () => {
-      if (aiAlignAbortRef.current) {
-        aiAlignAbortRef.current.abort();
-        aiAlignAbortRef.current = null;
-      }
-    };
-  }, []);
-
-  useEffect(() => {
-    if (aiAlignAbortRef.current) {
-      aiAlignAbortRef.current.abort();
-      aiAlignAbortRef.current = null;
-    }
-    setAiAlignRunning(false);
-    setAiAlignProgressText('');
-    setAiAlignError(null);
-    setAiAlignModalOpen(false);
-  }, [doc?.id]);
-
   return {
     audioBinding: binding,
     showAudioBindModal: showBindModal,
@@ -2052,10 +1930,6 @@ export function useDocAudioPlayer({
     audioTrackCount: trackSummary.trackCount,
     audioActiveTrackTitle: trackSummary.activeTrackTitle,
     seekFollowNonce,
-    aiAlignModalOpen,
-    aiAlignRunning,
-    aiAlignProgressText,
-    aiAlignError,
     handleToolbarAudioClick,
     handleToggleBoundAudioPlay,
     handleToolbarAudioLongPress,
@@ -2064,9 +1938,6 @@ export function useDocAudioPlayer({
     handleStepAudioSentence: handleStepSentence,
     handleSeekAudioRelative: handleSeekRelative,
     handleAlignAudioToCurrentPage,
-    handleAlignAudioLongPress,
-    handleConfirmAiAlign,
-    handleCancelAiAlign,
     handlePlayAudioFromCharOffset,
     handleSelectAudioTrack: handleSelectTrack,
     handleStepAudioTrack: handleStepTrack,

@@ -1,5 +1,5 @@
-import React, { useMemo, useRef, useState } from 'react';
-import { FileAudio, FolderOpen, RefreshCw, X } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { FileAudio, FolderOpen, RefreshCw, Sparkles, X } from 'lucide-react';
 import {
   AudioTrackItem,
   DocAudioBinding,
@@ -8,10 +8,12 @@ import {
   getBindingTracks,
   getVirtualTimeline,
   isFolderAudioBinding,
+  isMultiTrackBinding,
   isSupportedAudioFileName,
   sortAudioTracksNaturally,
 } from '../utils/audioAlignment';
-import { AI_ALIGN_SUBTITLE_LABEL } from '../utils/aiAudioAlign';
+import { AI_ALIGN_SUBTITLE_LABEL, runAiAudioAlignmentForBinding } from '../utils/aiAudioAlign';
+import { ASR_PRESETS, loadAsrConfig } from '../utils/audioTranscription';
 import {
   isNativeAudioAvailable,
   pickNativeAudioFile,
@@ -32,6 +34,7 @@ interface AudioBindModalProps {
   onSelectTrack?: (trackIndex: number) => Promise<void>;
   onSaveBinding: (next: DocAudioBinding, openBarAfterSave?: boolean) => Promise<void>;
   onUnbind: () => Promise<void>;
+  onOpenSettings?: () => void;
   onClose: () => void;
 }
 
@@ -51,11 +54,13 @@ function extractWebFolderName(files: File[]): string {
 export const AudioBindModal: React.FC<AudioBindModalProps> = ({
   docId,
   docTitle,
+  docContent,
   binding,
   activeTrackIndex,
   onSelectTrack,
   onSaveBinding,
   onUnbind,
+  onOpenSettings,
   onClose,
 }) => {
   const nativeMode = isNativeAudioAvailable();
@@ -67,6 +72,22 @@ export const AudioBindModal: React.FC<AudioBindModalProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [statusNote, setStatusNote] = useState<string | null>(null);
   const [confirmUnbind, setConfirmUnbind] = useState(false);
+  const [confirmAiAlign, setConfirmAiAlign] = useState(false);
+  const [aiAlignRunning, setAiAlignRunning] = useState(false);
+  const [aiAlignProgress, setAiAlignProgress] = useState('');
+  const aiAlignAbortRef = useRef<AbortController | null>(null);
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (aiAlignAbortRef.current) {
+        aiAlignAbortRef.current.abort();
+        aiAlignAbortRef.current = null;
+      }
+    };
+  }, []);
 
   const tracks = useMemo(() => getBindingTracks(binding), [binding]);
   const isFolderMode = useMemo(() => isFolderAudioBinding(binding), [binding]);
@@ -440,6 +461,84 @@ export const AudioBindModal: React.FC<AudioBindModalProps> = ({
       (binding.subtitleAnchors?.length ?? 0) >= 2
   );
 
+  const hasExactSubtitles = Boolean(
+    binding && binding.subtitleAnchors && binding.subtitleAnchors.length >= 2
+  );
+  const isMultiTrack = useMemo(() => isMultiTrackBinding(binding), [binding]);
+
+  const handleCancelAiAlign = () => {
+    if (aiAlignAbortRef.current) {
+      aiAlignAbortRef.current.abort();
+      aiAlignAbortRef.current = null;
+    }
+    setAiAlignRunning(false);
+    setAiAlignProgress('');
+    setConfirmAiAlign(false);
+  };
+
+  const handleStartAiAlign = async () => {
+    if (!binding || aiAlignRunning) return;
+    if (isMultiTrack) {
+      setErrorMsg('多轨音频暂不支持 AI 对齐。');
+      setConfirmAiAlign(false);
+      return;
+    }
+    if (!docContent || docContent.trim().length < 2) {
+      setErrorMsg('当前文档正文为空，无法执行 AI 对齐。');
+      setConfirmAiAlign(false);
+      return;
+    }
+
+    const ctrl = new AbortController();
+    aiAlignAbortRef.current = ctrl;
+    setErrorMsg(null);
+    setStatusNote(null);
+    setAiAlignRunning(true);
+    setAiAlignProgress('正在准备音频…');
+
+    try {
+      const res = await runAiAudioAlignmentForBinding({
+        docContent,
+        binding,
+        onProgress: (text) => {
+          if (isMountedRef.current && aiAlignAbortRef.current === ctrl) {
+            setAiAlignProgress(text);
+          }
+        },
+        signal: ctrl.signal,
+      });
+
+      if (ctrl.signal.aborted || !isMountedRef.current) return;
+
+      const updated: DocAudioBinding = {
+        ...binding,
+        durationSec: binding.durationSec > 0 ? binding.durationSec : res.durationSec,
+        subtitleFileName: res.subtitleFileName,
+        subtitleAnchors: res.anchors,
+        calibrationAnchors: [],
+        updatedAt: Date.now(),
+      };
+      await onSaveBinding(updated, false);
+      if (isMountedRef.current) {
+        setConfirmAiAlign(false);
+        setAiAlignProgress('');
+        setStatusNote(`AI 对齐完成（匹配 ${res.matchedCount} 处）`);
+      }
+    } catch (err) {
+      if (ctrl.signal.aborted || !isMountedRef.current) return;
+      setErrorMsg(err instanceof Error ? err.message : 'AI 对齐失败，请重试。');
+      setConfirmAiAlign(false);
+      setAiAlignProgress('');
+    } finally {
+      if (aiAlignAbortRef.current === ctrl) {
+        aiAlignAbortRef.current = null;
+      }
+      if (isMountedRef.current) {
+        setAiAlignRunning(false);
+      }
+    }
+  };
+
   const handleClearCalibration = async () => {
     if (!binding) return;
     setErrorMsg(null);
@@ -460,13 +559,21 @@ export const AudioBindModal: React.FC<AudioBindModalProps> = ({
   const secondaryBtnCls =
     'w-full h-9 rounded-xl bg-[var(--fei-bg-subtle)] border border-[var(--fei-border)] text-[12.5px] text-[var(--fei-text-primary)] inline-flex items-center justify-center gap-1.5 hover:bg-[var(--fei-bg-selected)] disabled:opacity-50 transition-colors cursor-pointer select-none';
 
+  const asrCfg = confirmAiAlign ? loadAsrConfig() : null;
+  const asrPreset = asrCfg ? ASR_PRESETS[asrCfg.preset] : null;
+  const canRedirectToSettings = Boolean(
+    onOpenSettings && errorMsg && (errorMsg.includes('设置') || errorMsg.includes('API Key'))
+  );
+
   return (
     <div
       role="dialog"
       aria-modal="true"
       aria-label={binding ? '管理附加音频' : '附加本地音频或有声书文件夹'}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/20 dark:bg-black/45 eink:bg-transparent p-4 select-none"
-      onClick={onClose}
+      onClick={() => {
+        if (!aiAlignRunning) onClose();
+      }}
       onContextMenu={(e) => e.preventDefault()}
     >
       <div
@@ -677,9 +784,75 @@ export const AudioBindModal: React.FC<AudioBindModalProps> = ({
 
               {/* Replace Actions */}
               <div className="space-y-2">
+                {!isMultiTrack && !hasExactSubtitles && !confirmAiAlign && !aiAlignRunning && (
+                  <button
+                    type="button"
+                    disabled={working}
+                    onClick={() => {
+                      setErrorMsg(null);
+                      setStatusNote(null);
+                      setConfirmUnbind(false);
+                      setConfirmAiAlign(true);
+                    }}
+                    className={secondaryBtnCls}
+                  >
+                    <Sparkles className="w-4 h-4" strokeWidth={1.8} />
+                    <span>AI 对齐</span>
+                  </button>
+                )}
+                {confirmAiAlign && !aiAlignRunning && (
+                  <div className="rounded-xl border border-[var(--fei-border-strong)] bg-[var(--fei-bg-subtle)] px-3 py-2.5 space-y-2">
+                    <p className="text-[12px] text-[var(--fei-text-secondary)] leading-relaxed">
+                      将当前音频（{binding.fileName || '已绑定音频'}
+                      {timeline.totalDurationSec > 0 ? `，${formatAudioTime(timeline.totalDurationSec)}` : ''}
+                      ）发送至转写服务（{asrPreset ? asrPreset.shortLabel : '自定义'} · {asrCfg?.model}）生成时间戳并匹配到正文（不生成临时文档）。
+                    </p>
+                    <div className="flex items-center justify-end gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setConfirmAiAlign(false)}
+                        className="px-2.5 h-7 rounded-lg text-[11.5px] text-[var(--fei-text-muted)] hover:bg-[var(--fei-bg-hover)] cursor-pointer"
+                      >
+                        取消
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleStartAiAlign()}
+                        className="px-2.5 h-7 rounded-lg text-[11.5px] font-medium bg-[var(--fei-btn-primary-bg)] text-[var(--fei-btn-primary-text)] cursor-pointer"
+                      >
+                        开始对齐
+                      </button>
+                    </div>
+                  </div>
+                )}
+                {aiAlignRunning && (
+                  <div className="rounded-xl border border-[var(--fei-border-strong)] bg-[var(--fei-bg-subtle)] px-3 py-2.5 flex items-center justify-between gap-2">
+                    <span className="text-[12px] text-[var(--fei-text-secondary)] truncate">
+                      {aiAlignProgress || '正在执行 AI 对齐…'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleCancelAiAlign}
+                      className="px-2.5 h-7 rounded-lg text-[11.5px] text-[var(--fei-text-muted)] hover:bg-[var(--fei-bg-hover)] shrink-0 cursor-pointer"
+                    >
+                      取消
+                    </button>
+                  </div>
+                )}
+                {canRedirectToSettings && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onOpenSettings?.();
+                    }}
+                    className="w-full py-0.5 text-[11.5px] font-medium text-[var(--fei-text-primary)] underline underline-offset-2 cursor-pointer"
+                  >
+                    前往设置配置转写服务
+                  </button>
+                )}
                 <button
                   type="button"
-                  disabled={working}
+                  disabled={working || aiAlignRunning}
                   onClick={() => void handlePickAudio(false)}
                   className={primaryBtnCls}
                 >
@@ -688,7 +861,7 @@ export const AudioBindModal: React.FC<AudioBindModalProps> = ({
                 </button>
                 <button
                   type="button"
-                  disabled={working}
+                  disabled={working || aiAlignRunning}
                   onClick={() => void handlePickAudioFolder()}
                   className={secondaryBtnCls}
                 >
@@ -698,7 +871,7 @@ export const AudioBindModal: React.FC<AudioBindModalProps> = ({
                 {nativeMode && (
                   <button
                     type="button"
-                    disabled={working}
+                    disabled={working || aiAlignRunning}
                     onClick={() => void handlePickAudio(true)}
                     className="w-full py-0.5 text-[11.5px] text-[var(--fei-text-muted)] hover:text-[var(--fei-text-primary)] transition-colors cursor-pointer"
                   >
