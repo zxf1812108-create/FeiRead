@@ -87,6 +87,14 @@ export function useAiTtsPlayer({
   const prefetchedBufferRef = useRef<ArrayBuffer | null>(null);
   const systemUtteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
   const pausedAtRef = useRef<number>(0);
+  const loadingDelayTimerRef = useRef<number | null>(null);
+
+  const clearLoadingDelayTimer = useCallback(() => {
+    if (loadingDelayTimerRef.current !== null) {
+      window.clearTimeout(loadingDelayTimerRef.current);
+      loadingDelayTimerRef.current = null;
+    }
+  }, []);
 
   useEffect(() => {
     setActiveRate(config.rate);
@@ -106,6 +114,7 @@ export function useAiTtsPlayer({
   }, []);
 
   const cleanupPlaybackOnly = useCallback(() => {
+    clearLoadingDelayTimer();
     if (activeAbortRef.current) {
       activeAbortRef.current.abort();
       activeAbortRef.current = null;
@@ -130,7 +139,7 @@ export function useAiTtsPlayer({
       }
     }
     systemUtteranceRef.current = null;
-  }, [revokeObjectUrl]);
+  }, [clearLoadingDelayTimer, revokeObjectUrl]);
 
   const stop = useCallback(() => {
     sessionIdRef.current += 1;
@@ -254,11 +263,28 @@ export function useAiTtsPlayer({
       }
       const seg = list[idx];
       const activeCfg = cfgOverride ?? configRef.current;
+      const wasPlaying = statusRef.current === 'playing';
+      const hasPrefetch = prefetchedIndexRef.current === idx && Boolean(prefetchedBufferRef.current);
       cleanupPlaybackOnly();
 
       currentIndexRef.current = idx;
       setCurrentIndex(idx);
-      setStatusSynced('loading');
+      if (activeCfg.engine === 'system' || usingSystemRef.current) {
+        if (!wasPlaying) setStatusSynced('loading');
+      } else if (hasPrefetch) {
+        // Keep current playing state seamlessly with zero "缓冲中" flicker on prefetched clips
+        if (!wasPlaying) setStatusSynced('playing');
+      } else if (wasPlaying) {
+        // Delay loading indicator during mid-session transitions so fast network/cache hits don't flash
+        loadingDelayTimerRef.current = window.setTimeout(() => {
+          loadingDelayTimerRef.current = null;
+          if (sessionIdRef.current === sessionId && statusRef.current !== 'paused' && statusRef.current !== 'idle') {
+            setStatusSynced('loading');
+          }
+        }, 280);
+      } else {
+        setStatusSynced('loading');
+      }
 
       if (modeRef.current === 'page' && activeCfg.autoTurnPage && seg.startOffset >= 0) {
         onEnsureCharOffsetVisibleRef.current?.(seg.startOffset);
@@ -273,7 +299,7 @@ export function useAiTtsPlayer({
       }
 
       let audioBuffer: ArrayBuffer | null = null;
-      if (prefetchedIndexRef.current === idx && prefetchedBufferRef.current) {
+      if (hasPrefetch) {
         audioBuffer = prefetchedBufferRef.current;
         prefetchedIndexRef.current = -1;
         prefetchedBufferRef.current = null;
@@ -336,6 +362,7 @@ export function useAiTtsPlayer({
       try {
         await audio.play();
         if (sessionIdRef.current !== sessionId) return;
+        clearLoadingDelayTimer();
         setStatusSynced('playing');
         // Prefetch the next sentence immediately for gapless reading
         if (idx + 1 < segmentsRef.current.length) {
@@ -350,6 +377,7 @@ export function useAiTtsPlayer({
     },
     [
       cleanupPlaybackOnly,
+      clearLoadingDelayTimer,
       getOrCreateAudioEl,
       playWithSystemSpeech,
       prefetchNextSegment,

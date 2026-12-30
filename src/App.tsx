@@ -7467,7 +7467,7 @@ export default function App() {
                     type="button"
                     onClick={aiTts.togglePlayPause}
                     aria-label={aiTts.status === 'loading' ? '正在合成，点击取消' : '暂停朗读'}
-                    className="h-[44px] px-2 sm:px-3 inline-flex items-center justify-center rounded-lg text-[12px] sm:text-[13px] font-medium whitespace-nowrap text-[var(--fei-text-primary)] bg-[var(--fei-bg-selected)] border border-transparent eink:border-[var(--fei-border-strong)] hover:bg-[var(--fei-bg-hover)] transition-colors cursor-pointer"
+                    className="h-[44px] min-w-[60px] sm:min-w-[68px] px-2 sm:px-3 inline-flex items-center justify-center rounded-lg text-[12px] sm:text-[13px] font-medium whitespace-nowrap text-[var(--fei-text-primary)] bg-[var(--fei-bg-selected)] border border-transparent eink:border-[var(--fei-border-strong)] hover:bg-[var(--fei-bg-hover)] transition-colors cursor-pointer"
                   >
                     {aiTts.status === 'loading' ? '缓冲中' : '暂停'}
                   </button>

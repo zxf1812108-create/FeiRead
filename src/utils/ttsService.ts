@@ -240,9 +240,9 @@ export function cleanTextForTts(raw: string): string {
   return s;
 }
 
-const MAX_SEGMENT_CHARS = 320;
-const TARGET_SEGMENT_CHARS = 180;
-const MIN_MERGE_CHARS = 36;
+const MAX_SEGMENT_CHARS = 280;
+const TARGET_SEGMENT_CHARS = 120;
+const MIN_MERGE_CHARS = 24;
 
 function splitLongUnit(text: string, baseOffset: number): Array<{ text: string; startOffset: number; endOffset: number }> {
   const results: Array<{ text: string; startOffset: number; endOffset: number }> = [];
@@ -330,7 +330,7 @@ export function buildTtsSegmentsFromRange(
     if (
       prev &&
       prev.lang === unitLang &&
-      (prev.text.length < MIN_MERGE_CHARS || unit.text.length < 18) &&
+      (prev.text.length < MIN_MERGE_CHARS || unit.text.length < 12) &&
       prev.text.length + unit.text.length + 1 <= TARGET_SEGMENT_CHARS
     ) {
       prev.text = `${prev.text} ${unit.text}`;

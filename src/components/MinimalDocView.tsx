@@ -1960,8 +1960,13 @@ export const MinimalDocView = forwardRef<MinimalDocViewHandle, MinimalDocViewPro
                 minTop < effectiveTop - 4 &&
                 maxBottom > effectiveTop + 6 &&
                 maxBottom <= effectiveBottom - 2;
+              const startsInUpperPageAndCrossesFold =
+                minTop >= effectiveTop - 4 &&
+                minTop <= effectiveTop + el.clientHeight * 0.35 &&
+                maxBottom > effectiveBottom - 2;
               shouldJump =
                 !tailStillVisibleOnCurrentPage &&
+                !startsInUpperPageAndCrossesFold &&
                 (minTop < effectiveTop - 4 || maxBottom > effectiveBottom - 2);
             } else {
               const bodyVisibleOnCurrentPage =
@@ -2691,9 +2696,28 @@ export const MinimalDocView = forwardRef<MinimalDocViewHandle, MinimalDocViewPro
       ensureCharOffsetVisible(charOffset: number) {
         const el = scrollRef.current;
         const articleEl = articleRef.current;
+        const raw = contentRef.current;
         if (!el || !articleEl || blocks.length === 0) {
           jumpToCharOffsetInternal(charOffset, true);
           return;
+        }
+        // Check the exact line box of `charOffset` first so mid-paragraph starts or tall
+        // paragraphs extending past the fold don't trigger premature page turns.
+        if (raw && charOffset >= 0 && charOffset < raw.length) {
+          const probeEnd = Math.min(raw.length, charOffset + 12);
+          const boxes = findTextHighlightBoxesForCharRange(articleEl, raw, charOffset, probeEnd);
+          if (boxes.length > 0) {
+            const containerRect = el.getBoundingClientRect();
+            const articleRect = articleEl.getBoundingClientRect();
+            const articleTopInScroll = articleRect.top - containerRect.top + el.scrollTop;
+            const effectiveTop = el.scrollTop + topClipPxRef.current;
+            const effectiveBottom = el.scrollTop + el.clientHeight - bottomClipPxRef.current;
+            const lineTop = boxes[0].top + articleTopInScroll;
+            if (lineTop >= effectiveTop - 4 && lineTop <= effectiveBottom - 28) {
+              reportReadProgress(charOffset);
+              return;
+            }
+          }
         }
         const blockIdx = findBlockIndexByCharOffset(blocks, charOffset);
         const blockEl = articleEl.querySelector<HTMLElement>(`[data-block-idx="${blockIdx}"]`);
