@@ -30,6 +30,7 @@ export interface AiTtsPlayerState {
   activeRate: number;
   usingSystemFallback: boolean;
   activeRange: { start: number; end: number } | null;
+  pausedRange: { start: number; end: number } | null;
   startFromText: (text: string) => void;
   startFromDoc: (rawContent: string, startOffset: number) => void;
   togglePlayPause: () => void;
@@ -85,6 +86,7 @@ export function useAiTtsPlayer({
   const prefetchedIndexRef = useRef<number>(-1);
   const prefetchedBufferRef = useRef<ArrayBuffer | null>(null);
   const systemUtteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
+  const pausedAtRef = useRef<number>(0);
 
   useEffect(() => {
     setActiveRate(config.rate);
@@ -143,6 +145,7 @@ export function useAiTtsPlayer({
     currentIndexRef.current = 0;
     modeRef.current = null;
     usingSystemRef.current = false;
+    pausedAtRef.current = 0;
     setUsingSystemFallback(false);
     setCurrentIndex(0);
     setTotalSegments(0);
@@ -436,15 +439,28 @@ export function useAiTtsPlayer({
       return;
     }
 
+    // Selection playback does not keep a resume breakpoint after collapsing the toolbar
+    if (curStatus === 'playing' && modeRef.current === 'selection') {
+      stop();
+      return;
+    }
+
     if (usingSystemRef.current && isSystemSpeechSupported()) {
       if (curStatus === 'playing') {
         try {
+          pausedAtRef.current = Date.now();
           window.speechSynthesis.pause();
           setStatusSynced('paused');
         } catch {
           stop();
         }
       } else if (curStatus === 'paused') {
+        const pausedMs = pausedAtRef.current > 0 ? Date.now() - pausedAtRef.current : 0;
+        pausedAtRef.current = 0;
+        if (pausedMs >= 5000) {
+          void playSegmentAt(currentIndexRef.current, sessionIdRef.current);
+          return;
+        }
         try {
           window.speechSynthesis.resume();
           setStatusSynced('playing');
@@ -458,9 +474,11 @@ export function useAiTtsPlayer({
     const audio = audioElRef.current;
     if (!audio) return;
     if (curStatus === 'playing') {
+      pausedAtRef.current = Date.now();
       audio.pause();
       setStatusSynced('paused');
     } else if (curStatus === 'paused') {
+      pausedAtRef.current = 0;
       void audio
         .play()
         .then(() => {
@@ -531,12 +549,17 @@ export function useAiTtsPlayer({
     [startSegments]
   );
 
-  const activeSeg =
-    status !== 'idle' && mode === 'page' ? segmentsRef.current[currentIndex] : undefined;
-  const activeRange =
-    activeSeg && activeSeg.startOffset >= 0 && activeSeg.endOffset > activeSeg.startOffset
-      ? { start: activeSeg.startOffset, end: activeSeg.endOffset }
+  const currentPageSeg =
+    mode === 'page' && status !== 'idle' ? segmentsRef.current[currentIndex] : undefined;
+  const currentSegRange =
+    currentPageSeg &&
+    currentPageSeg.startOffset >= 0 &&
+    currentPageSeg.endOffset > currentPageSeg.startOffset
+      ? { start: currentPageSeg.startOffset, end: currentPageSeg.endOffset }
       : null;
+  const activeRange =
+    status === 'playing' || status === 'loading' ? currentSegRange : null;
+  const pausedRange = status === 'paused' ? currentSegRange : null;
 
   return {
     status,
@@ -547,6 +570,7 @@ export function useAiTtsPlayer({
     activeRate,
     usingSystemFallback,
     activeRange,
+    pausedRange,
     startFromText,
     startFromDoc,
     togglePlayPause,

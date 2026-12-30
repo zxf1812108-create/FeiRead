@@ -3104,10 +3104,11 @@ export default function App() {
   }, [isAudioPlaying, aiTts.isActive, aiTts.stop]);
 
   useEffect(() => {
-    if (aiTts.isActive && whistleEnabled) {
+    const aiReadingNow = aiTts.status === 'playing' || aiTts.status === 'loading';
+    if (aiReadingNow && whistleEnabled) {
       forceDisableWhistle();
     }
-  }, [aiTts.isActive, whistleEnabled, forceDisableWhistle]);
+  }, [aiTts.status, whistleEnabled, forceDisableWhistle]);
 
   const activeDocIdForTts = mainView === 'doc' && selectedDoc ? selectedDoc.id : null;
   const prevTtsDocIdRef = useRef<string | null>(activeDocIdForTts);
@@ -3192,6 +3193,17 @@ export default function App() {
         selRange.startOffset >= 0 ? selRange.startOffset : undefined
       );
       return;
+    }
+    if (aiTts.status === 'paused' && aiTts.mode === 'page' && aiTts.pausedRange) {
+      const visible = docViewRef.current?.getVisibleCharOffsetRange();
+      const stillOnCurrentPage =
+        visible &&
+        aiTts.pausedRange.end > visible.start &&
+        aiTts.pausedRange.start < visible.end;
+      if (stillOnCurrentPage) {
+        aiTts.togglePlayPause();
+        return;
+      }
     }
     const startOffset = docViewRef.current?.getCurrentVisibleCharOffset() ?? 0;
     startAiTtsGuarded({
@@ -7446,7 +7458,7 @@ export default function App() {
                     </button>
                   )}
                 </div>
-              ) : aiTts.isActive && !showSyncModal ? (
+              ) : (aiTts.status === 'playing' || aiTts.status === 'loading') && !showSyncModal ? (
                 <div
                   data-ai-tts-bar="true"
                   className="flex items-center gap-0.5 sm:gap-1 ml-0.5 min-w-0 shrink select-none"
@@ -7454,20 +7466,10 @@ export default function App() {
                   <button
                     type="button"
                     onClick={aiTts.togglePlayPause}
-                    aria-label={
-                      aiTts.status === 'loading'
-                        ? '正在合成，点击取消'
-                        : aiTts.status === 'playing'
-                          ? '暂停朗读'
-                          : '继续朗读'
-                    }
+                    aria-label={aiTts.status === 'loading' ? '正在合成，点击取消' : '暂停朗读'}
                     className="h-[44px] px-2 sm:px-3 inline-flex items-center justify-center rounded-lg text-[12px] sm:text-[13px] font-medium whitespace-nowrap text-[var(--fei-text-primary)] bg-[var(--fei-bg-selected)] border border-transparent eink:border-[var(--fei-border-strong)] hover:bg-[var(--fei-bg-hover)] transition-colors cursor-pointer"
                   >
-                    {aiTts.status === 'loading'
-                      ? '缓冲中'
-                      : aiTts.status === 'playing'
-                        ? '暂停'
-                        : '继续'}
+                    {aiTts.status === 'loading' ? '缓冲中' : '暂停'}
                   </button>
                   <button
                     type="button"
@@ -7493,14 +7495,6 @@ export default function App() {
                   >
                     {aiTts.activeRate}x
                   </button>
-                  <button
-                    type="button"
-                    onClick={aiTts.stop}
-                    aria-label="停止朗读"
-                    className="h-[44px] px-2 sm:px-2.5 inline-flex items-center justify-center rounded-lg text-[12px] sm:text-[13px] whitespace-nowrap text-[var(--fei-text-muted)] hover:text-[var(--fei-text-primary)] hover:bg-[var(--fei-bg-hover)] transition-colors cursor-pointer"
-                  >
-                    停止
-                  </button>
                 </div>
               ) : (
                 <div className="flex items-center gap-0.5 shrink-0">
@@ -7510,9 +7504,21 @@ export default function App() {
                       onMouseDown={(e) => e.preventDefault()}
                       onTouchStart={(e) => e.stopPropagation()}
                       onClick={handleToolbarAiTtsClick}
-                      aria-label="AI 朗读（若有选中文字则朗读选中内容，否则从当前页开头朗读）"
-                      title="AI 朗读（选中句子则读选中内容，否则从本页开头朗读）"
-                      className="h-[46px] px-2.5 sm:px-3 inline-flex items-center justify-center rounded-lg text-[13px] sm:text-[14px] font-medium whitespace-nowrap text-[var(--fei-text-muted)] hover:text-[var(--fei-text-primary)] hover:bg-[var(--fei-bg-hover)] transition-colors shrink-0 select-none cursor-pointer"
+                      aria-label={
+                        aiTts.status === 'paused' && aiTts.mode === 'page'
+                          ? 'AI 朗读（继续上次位置或从当前页/选中文字开始）'
+                          : 'AI 朗读（若有选中文字则朗读选中内容，否则从当前页开头朗读）'
+                      }
+                      title={
+                        aiTts.status === 'paused' && aiTts.mode === 'page'
+                          ? '点击继续朗读（若已翻页或选中文字，则从新位置开始）'
+                          : 'AI 朗读（选中句子则读选中内容，否则从本页开头朗读）'
+                      }
+                      className={`h-[46px] px-2.5 sm:px-3 inline-flex items-center justify-center rounded-lg text-[13px] sm:text-[14px] font-medium whitespace-nowrap hover:text-[var(--fei-text-primary)] hover:bg-[var(--fei-bg-hover)] transition-colors shrink-0 select-none cursor-pointer ${
+                        aiTts.status === 'paused' && aiTts.mode === 'page'
+                          ? 'text-[var(--fei-text-primary)]'
+                          : 'text-[var(--fei-text-muted)]'
+                      }`}
                     >
                       AI读
                     </button>
